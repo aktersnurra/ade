@@ -261,8 +261,11 @@ rather than claiming that everything stopped:
 2. With `posture = "proxied"`, start the workbench's egress proxy on the host.
 3. Boot the VM, and tell a proxied guest where its proxy is.
 4. With `[credentials.github]`, mint an installation token scoped to the
-   declared repositories and permissions, verify GitHub granted no more, and
-   install it into guest tmpfs.
+   GitHub repositories named by the `[[repo]]` entries' `origin` remotes and
+   to the declared permissions, verify GitHub granted no more, and install it
+   into guest tmpfs. A repository whose origin is not on github.com gets no
+   GitHub access; with none at all, the start is refused rather than minting
+   a token for every repository the App is installed on.
 
 5. With `[credentials.anthropic]`, install the API key into guest tmpfs.
 

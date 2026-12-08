@@ -9,6 +9,12 @@
   explains why a host that uses mise should run in paranoid mode.
 - **`/nix` is no longer a reserved guest path**, so a declaration may mount
   there.
+- **The GitHub token's repositories come from `[[repo]]`**: at each start ADE
+  reads every `[[repo]]`'s `origin` and scopes the token to the github.com
+  repositories they name. `[credentials.github] repositories` is refused with
+  a message saying to remove it. A repository with no GitHub origin gets no
+  GitHub access, and a start with none is refused. When GitHub refuses the
+  token, the error names the repositories that were requested.
 
 ## 2026-11-01
 

@@ -162,6 +162,27 @@ let work_start_orders_agent_boot_credentials () =
   Alcotest.(check bool) "socket forwarded" true (List.mem_assoc "SSH_AUTH_SOCK" world.start_env);
   Alcotest.(check bool) "recorded" true (record_exists paths declaration)
 
+(* The token reaches the GitHub origins of the declared repositories: not a
+   repository whose origin is elsewhere, and nothing for one with no origin. *)
+let token_scope_follows_repo_origins () =
+  let git = Option.get (Process_runner.find_executable "git") in
+  let repo origin =
+    let directory = Filename.temp_dir "ade-origin-" "" in
+    let run args =
+      Result.get_ok (Host_git.run ~runner:Process_runner.run ~git ~directory args) in
+    run [ "init"; "-q" ];
+    Option.iter (fun url -> run [ "remote"; "add"; "origin"; url ]) origin;
+    directory
+  in
+  let sources =
+    [ repo (Some "https://github.com/owner/b"); repo (Some "git@github.com:owner/a.git");
+      repo None; repo (Some "git@gitlab.com:owner/c.git");
+      repo (Some "ssh://git@github.com/owner/a") ]
+  in
+  match Boot.github_repositories ~runner:Process_runner.run ~git sources with
+  | Error error -> Alcotest.fail (Ade_error.to_string error)
+  | Ok names -> Alcotest.(check (list string)) "github origins" [ "owner/a"; "owner/b" ] names
+
 (* A maintenance window boots an untrusted guest: no identity, no credentials. *)
 let maintenance_start_is_unarmed () =
   let world, smolvm, paths = setup () in
@@ -323,6 +344,7 @@ let () =
     [
       ( "start",
         [ Alcotest.test_case "work" `Quick work_start_orders_agent_boot_credentials;
+          Alcotest.test_case "token scope" `Quick token_scope_follows_repo_origins;
           Alcotest.test_case "maintenance" `Quick maintenance_start_is_unarmed;
           Alcotest.test_case "no ssh" `Quick no_agent_without_ssh;
           Alcotest.test_case "leftover agent" `Quick leftover_agent_is_stopped_first;

@@ -45,7 +45,7 @@
 (test
  (name test_github_credential)
  (modules test_github_credential)
- (libraries ade alcotest yojson hegel))
+ (libraries ade alcotest otoml yojson hegel))
 
 (test
  (name test_secret)

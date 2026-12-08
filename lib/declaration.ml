@@ -36,7 +36,7 @@ type t = {
   herdr_enabled : bool;
   mounts : mount list;
   repos : repo list;
-  github_credential : Github_credential.config option;
+  github_credential : Github_credential.app option;
   anthropic_api_key_ref : string option;
 }
 

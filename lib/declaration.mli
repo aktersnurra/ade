@@ -84,7 +84,7 @@ val repos : t -> repo list
 (** Declared repositories, in declaration order. They are synced at every
     start, so they are not part of {!creation_shape}. *)
 
-val github_credential : t -> Github_credential.config option
+val github_credential : t -> Github_credential.app option
 (** Provider-owned parsing happens at declaration loading, before any effects. *)
 
 val anthropic_api_key_ref : t -> string option

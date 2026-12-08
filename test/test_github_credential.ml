@@ -102,6 +102,21 @@ let a_refused_exchange_is_reported () =
   | Error e -> Alcotest.failf "unexpected: %s" (Github_credential.describe_error e)
   | Ok _ -> Alcotest.fail "expected a 401 to be reported as a failure"
 
+(* The repositories are not written in the declaration any more, so when
+   GitHub refuses one of them the error has to say which were asked for. *)
+let a_refusal_names_the_requested_repositories () =
+  let post ~url:_ ~bearer:_ ~body:_ =
+    Ok (422, {|{"message":"There is at least one repository that does not exist"}|}) in
+  match
+    Github_credential.exchange ~post
+      (config ~repositories:[ "owner/kept"; "owner/gone" ] ()) ~jwt:"jwt" ~now
+  with
+  | Ok _ -> Alcotest.fail "expected a 422 to be reported as a failure"
+  | Error error ->
+      let message = Github_credential.describe_error error in
+      Alcotest.(check bool) "names owner/kept" true (contains message "owner/kept");
+      Alcotest.(check bool) "names owner/gone" true (contains message "owner/gone")
+
 let a_malformed_response_is_reported () =
   match
     Github_credential.exchange ~post:(ok_post "{not json") (config ()) ~jwt:"jwt" ~now
@@ -305,7 +320,8 @@ let a_key_that_is_not_pem_is_refused_by_reference () =
   let reached = ref false in
   let runner _ = reached := true; Ok { Process_runner.status = 0; stdout = "sig"; stderr = "" } in
   let value = "0123456789abcdef0123456789abcdef01234567" in
-  let config = config () in
+  let path = key_path () in
+  let config = config ~private_key_path:path () in
   match Github_credential.openssl_signer ~runner ~openssl:"unused"
           ~reader:(fun _ -> Ok (value ^ "\n")) config "input" with
   | Ok _ -> Alcotest.fail "expected a refusal"
@@ -313,12 +329,77 @@ let a_key_that_is_not_pem_is_refused_by_reference () =
       Alcotest.(check bool) "openssl not run" false !reached;
       Alcotest.(check bool) "says PEM" true (contains reason "PEM private key");
       Alcotest.(check bool) "names the reference" true
-        (contains reason (Secret.describe (Github_credential.private_key config)));
+        (contains reason (Secret.describe (Secret.file ~path)));
       Alcotest.(check bool) "never echoes the value" false (contains reason value)
+
+(* The token's repositories come from the [[repo]] origins, so whatever form
+   git stores a GitHub remote in, it must name the same repository. *)
+let github_remotes_name_their_repository () =
+  Hegel.run_hegel_test ~database_key:"github-remote" (fun tc ->
+      let owner = Hegel.draw ~label:"owner" tc
+          (Hegel.Generators.text ~alphabet:"abcdefghijklmnopqrstuvwxyz0123456789-" ~min_size:1 ()) in
+      let name = Hegel.draw ~label:"name" tc
+          (Hegel.Generators.text ~alphabet:"abcdefghijklmnopqrstuvwxyz0123456789-_." ~min_size:1 ()) in
+      Hegel.assume tc (name <> "." && name <> ".." && not (String.ends_with ~suffix:".git" name));
+      let prefix = Hegel.draw_silent tc (Hegel.Generators.sampled_from
+          [ "git@github.com:"; "ssh://git@github.com/"; "https://github.com/" ]) in
+      let suffix = Hegel.draw_silent tc (Hegel.Generators.sampled_from [ ""; ".git" ]) in
+      let remote = prefix ^ owner ^ "/" ^ name ^ suffix in
+      Hegel.require tc ~msg:"names owner/name"
+        (Github_credential.repository_of_remote remote = Some (owner ^ "/" ^ name)))
+
+let other_remotes_name_no_repository () =
+  List.iter
+    (fun remote ->
+      Alcotest.(check (option string)) remote None (Github_credential.repository_of_remote remote))
+    [ "git@gitlab.com:owner/repo.git"; "https://github.com.evil.example/owner/repo";
+      "https://github.com/owner"; "https://github.com/owner/repo/extra";
+      "/home/user/code/repo"; "" ]
+
+let app_table ?(extra = "") () =
+  Printf.sprintf
+    "app_id = \"123456\"\ninstallation_id = \"78901234\"\nprivate_key_path = \"file:%s\"\n%s\
+     [permissions]\ncontents = \"write\"\n" (key_path ()) extra
+  |> Otoml.Parser.from_string
+
+let load_app ?extra () =
+  match Github_credential.load_config (app_table ?extra ()) with
+  | Ok app -> app
+  | Error error -> Alcotest.fail (Github_credential.describe_error error)
+
+(* The table names the App; which repositories the token reaches is no longer
+   declared beside it, so a leftover list is refused rather than ignored. *)
+let a_declared_repository_list_is_refused () =
+  match Github_credential.load_config (app_table ~extra:"repositories = [\"owner/repo\"]\n" ()) with
+  | Ok _ -> Alcotest.fail "expected a refusal"
+  | Error error ->
+      Alcotest.(check bool) "points at [[repo]]" true
+        (contains (Github_credential.describe_error error) "[[repo]]")
+
+let scoping_requests_the_given_repositories () =
+  match Github_credential.scope (load_app ()) ~repositories:[ "owner/a"; "owner/b" ] with
+  | Error error -> Alcotest.fail (Github_credential.describe_error error)
+  | Ok config ->
+      Alcotest.(check bool) "names a and b" true
+        (contains (Github_credential.request_body config) {|"repositories":["a","b"]|})
+
+let scoping_to_nothing_is_refused () =
+  expect_invalid "no repositories" (Github_credential.scope (load_app ()) ~repositories:[])
+
+let scoping_across_owners_is_refused () =
+  expect_invalid "two owners"
+    (Github_credential.scope (load_app ()) ~repositories:[ "one/a"; "two/b" ])
 
 let () =
   Alcotest.run "github_credential"
-    [ ( "configuration",
+    [ ( "repository scope",
+        [ Alcotest.test_case "github remotes" `Quick github_remotes_name_their_repository;
+          Alcotest.test_case "other remotes" `Quick other_remotes_name_no_repository;
+          Alcotest.test_case "declared list" `Quick a_declared_repository_list_is_refused;
+          Alcotest.test_case "requests them" `Quick scoping_requests_the_given_repositories;
+          Alcotest.test_case "nothing" `Quick scoping_to_nothing_is_refused;
+          Alcotest.test_case "two owners" `Quick scoping_across_owners_is_refused ] );
+      ( "configuration",
         [ Alcotest.test_case "no repositories" `Quick a_config_without_repositories_is_refused;
           Alcotest.test_case "no permissions" `Quick a_config_without_permissions_is_refused;
           Alcotest.test_case "key reference" `Quick
@@ -366,6 +447,8 @@ let () =
           Alcotest.test_case "repository shapes" `Quick malformed_repository_entries_are_errors;
           Alcotest.test_case "success" `Quick a_successful_exchange_yields_a_token_and_expiry;
           Alcotest.test_case "refusal" `Quick a_refused_exchange_is_reported;
+          Alcotest.test_case "refusal names repositories" `Quick
+            a_refusal_names_the_requested_repositories;
           Alcotest.test_case "malformed" `Quick a_malformed_response_is_reported;
           Alcotest.test_case "expiry required" `Quick
             an_unreadable_expiry_is_refused;

@@ -496,7 +496,7 @@ let refresh_with ?(repo = false) ~state ~github () =
              ^ (if repo then "\n[[repo]]\nhost = \"/code/a\"\n" else "")
              ^ if not github then "" else
              "\n[credentials.github]\napp_id = \"1\"\ninstallation_id = \"2\"\n\
-                private_key_path = \"file:/unused\"\nrepositories = [\"owner/repo\"]\n\
+                private_key_path = \"file:/unused\"\n\
                 permissions = { contents = \"read\" }\n"));
       match Declaration.load path with
       | Ok declaration -> declaration

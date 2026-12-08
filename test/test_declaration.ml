@@ -315,16 +315,18 @@ let load_for_property text =
   let path = write_temp text in
   Fun.protect ~finally:(fun () -> Sys.remove path) (fun () -> Declaration.load path)
 
-let declaration_identity_tracks_credential_scope () =
+(* The token's repositories come from [[repo]], already part of the identity;
+   which App mints it is the credential's own part. *)
+let declaration_identity_tracks_the_github_app () =
   Hegel.run_hegel_test ~database_key:"declaration-credential-identity" (fun tc ->
-      let repo = Hegel.draw ~label:"repository" tc
-          (Hegel.Generators.text ~alphabet:"abcdefghijklmnopqrstuvwxyz" ~min_size:1 ()) in
-      let with_repo repo = valid_toml ^ Printf.sprintf
-          "\n[credentials.github]\napp_id = \"1\"\ninstallation_id = \"2\"\nprivate_key_path = \"file:/unused\"\nrepositories = [%S]\npermissions = { contents = \"read\" }\n"
-          ("owner/" ^ repo) in
-      let before = Result.get_ok (load_for_property (with_repo repo)) in
-      let after = Result.get_ok (load_for_property (with_repo ("changed-" ^ repo))) in
-      Hegel.require tc ~msg:"credential scope is part of declaration identity"
+      let installation = Hegel.draw ~label:"installation" tc
+          (Hegel.Generators.text ~alphabet:"0123456789" ~min_size:1 ()) in
+      let with_installation id = valid_toml ^ Printf.sprintf
+          "\n[credentials.github]\napp_id = \"1\"\ninstallation_id = %S\nprivate_key_path = \"file:/unused\"\npermissions = { contents = \"read\" }\n"
+          id in
+      let before = Result.get_ok (load_for_property (with_installation installation)) in
+      let after = Result.get_ok (load_for_property (with_installation ("9" ^ installation))) in
+      Hegel.require tc ~msg:"the GitHub App is part of declaration identity"
         (Declaration.digest_hex before <> Declaration.digest_hex after))
 
 let allowlist_order_does_not_change_identity () =
@@ -351,7 +353,7 @@ let repo_name_uniqueness_is_enforced () =
 let () =
   Alcotest.run "declaration"
     [ ( "valid",
-        [ Alcotest.test_case "credential identity property" `Quick declaration_identity_tracks_credential_scope;
+        [ Alcotest.test_case "credential identity property" `Quick declaration_identity_tracks_the_github_app;
           Alcotest.test_case "allowlist order property" `Quick allowlist_order_does_not_change_identity;
           Alcotest.test_case "repo name property" `Quick repo_name_uniqueness_is_enforced;
           Alcotest.test_case "loads" `Quick loads_valid;

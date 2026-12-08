@@ -18,10 +18,51 @@ let ( let* ) = Result.bind
 
 let refused reason = Ade_error.Operation_refused { operation = "start"; reason }
 
-let install_github ~smolvm ~name declaration =
+(* git config exits 1 for a key that is not set, so a repository without an
+   origin is one the token need not reach; any other failure is an error. *)
+let github_repositories ~runner ~git sources =
+  let origin directory =
+    let* output =
+      Host_git.output ~runner ~git ~directory [ "config"; "--get"; "remote.origin.url" ]
+    in
+    match output.Process_runner.status with
+    | 0 -> Ok (Github_credential.repository_of_remote (String.trim output.stdout))
+    | 1 -> Ok None
+    | status ->
+        Error
+          (Ade_error.Runtime_failed
+             { argv = [ git; "-C"; directory; "config"; "--get"; "remote.origin.url" ];
+               status; stderr = output.stderr })
+  in
+  let* repositories =
+    List.fold_left
+      (fun acc directory ->
+        let* acc = acc in
+        let* repository = origin directory in
+        Ok (Option.to_list repository @ acc))
+      (Ok []) sources
+  in
+  Ok (List.sort_uniq String.compare repositories)
+
+let github_config ~paths declaration app =
+  let* repos = Host_mount.repos_for_declaration ~paths declaration in
+  let* git =
+    match Process_runner.find_executable "git" with
+    | Some git -> Ok git
+    | None -> Error (Ade_error.Runtime_unavailable { executable = "git" })
+  in
+  let* repositories =
+    github_repositories ~runner:Process_runner.run ~git
+      (List.map (fun (repo : Host_mount.repo) -> repo.source) repos)
+  in
+  Result.map_error (fun error -> Ade_error.Github_failed error)
+    (Github_credential.scope app ~repositories)
+
+let install_github ~paths ~smolvm ~name declaration =
   match Declaration.github_credential declaration with
   | None -> Ok ()
-  | Some config ->
+  | Some app ->
+      let* config = github_config ~paths declaration app in
       (* Right after boot tmpfs is empty and this is the first generation; on
          a refresh of a running workbench it is the one after the active one.
          Only the number of the previous generation is used. *)
@@ -54,8 +95,8 @@ let install_anthropic ~smolvm ~name declaration =
           Credential_installer.install_key ~smolvm ~name ~file:"anthropic"
             ~value:(String.trim value))
 
-let install_credentials ~smolvm ~name declaration =
-  let* () = install_github ~smolvm ~name declaration in
+let install_credentials ~paths ~smolvm ~name declaration =
+  let* () = install_github ~paths ~smolvm ~name declaration in
   install_anthropic ~smolvm ~name declaration
 
 (* git is looked up only when there is something to bundle; with no
@@ -76,7 +117,7 @@ let default_services ~paths =
     start_agent =
       (fun ~name ~mode -> Ssh_agent.start ~paths ~name ~mode ());
     stop_agent = (fun agent -> Ssh_agent.stop agent);
-    install_credentials;
+    install_credentials = install_credentials ~paths;
     sync_repos = sync_repos ~paths;
     start_proxy = (fun declaration -> Net.start ~paths declaration);
     ensure_proxy = (fun declaration -> Net.ensure ~paths declaration);

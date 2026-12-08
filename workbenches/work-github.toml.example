@@ -81,6 +81,16 @@ herdr = true
 mode = "dedicated_agent"
 key_ref = "keychain:ade-work-ssh"
 
+# The token reaches the GitHub repositories these checkouts' origins name, and
+# no others. Each must also be selected in the App installation, or minting
+# the token fails. A checkout with no GitHub origin is handed over but gets no
+# GitHub access.
+[[repo]]
+host = "~/code/REPLACE-ME-first-repo"
+
+[[repo]]
+host = "~/code/REPLACE-ME-second-repo"
+
 
 [credentials.github]
 app_id = "REPLACE-WITH-APP-ID"
@@ -89,13 +99,6 @@ installation_id = "REPLACE-WITH-INSTALLATION-ID"
 # The key stays on the host and never enters the guest; only the derived,
 # one-hour installation token is installed into guest tmpfs.
 private_key_path = "~/.config/ade/REPLACE-WITH-KEY-NAME.pem"
-
-# Required. Without it the token would reach every repository the App is
-# installed on.
-repositories = [
-  "REPLACE-ME/first-repo",
-  "REPLACE-ME/second-repo",
-]
 
 # Required. Without it the token would carry the App's full installation
 # authority.

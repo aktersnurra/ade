@@ -2,7 +2,7 @@
 type t =
   | Missing_private_key of string
   | Invalid_config of string
-  | Exchange_failed of { status : int; body : string }
+  | Exchange_failed of { status : int; body : string; requested : string list }
   | Malformed_response of string
   | Signing_failed of string
   | Scope_exceeded of string

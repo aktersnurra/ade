@@ -21,13 +21,17 @@ type input = {
   permissions : (string * string) list;  (** e.g. [("contents", "write")] *)
 }
 
+type app
+(** The [[credentials.github]] table: which App, its key and the permissions to
+    request. It names no repositories; {!scope} adds them. *)
+
 type config
-(** Parsed, scoped configuration. Only [validate] and [load_config] construct it. *)
+(** Parsed, scoped configuration. Only [validate] and [scope] construct it. *)
 
 type error = Github_error.t =
   | Missing_private_key of string
   | Invalid_config of string
-  | Exchange_failed of { status : int; body : string }
+  | Exchange_failed of { status : int; body : string; requested : string list }
   | Malformed_response of string
   | Signing_failed of string
   | Scope_exceeded of string
@@ -35,8 +39,19 @@ type error = Github_error.t =
 
 val describe_error : error -> string
 
-val load_config : Otoml.t -> (config, error) result
-(** Read the [[credentials.github]] table of a workbench declaration. *)
+val load_config : Otoml.t -> (app, error) result
+(** Read the [[credentials.github]] table of a workbench declaration. A
+    [repositories] key is refused: the token reaches the GitHub origins of the
+    workbench's [[repo]] entries instead. *)
+
+val scope : app -> repositories:string list -> (config, error) result
+(** Scope the App's token to these [owner/name] repositories. Refused when
+    there are none, or when they span several owners. *)
+
+val repository_of_remote : string -> string option
+(** [owner/name] of a github.com remote URL in any form git stores (scp-like
+    SSH, [ssh://] or [https://], with or without [.git]); [None] for any
+    other remote. *)
 
 val validate : input -> (config, error) result
 (** Refuse a configuration that would mint an over-broad credential: no
@@ -52,12 +67,12 @@ type http_post =
 (** The HTTP boundary, abstract so the exchange is testable without contacting
     GitHub. *)
 
-val private_key : config -> Secret.t
+val private_key : app -> Secret.t
 (** The App key's locator, for checks that it resolves before a start. *)
 
 val token_url : config -> string
-val digest_hex : config -> string
-(** Stable identity of the configuration, including scope and key locator,
+val digest_hex : app -> string
+(** Stable identity of the App table, including permissions and key locator,
     never the resolved private key. *)
 
 type minted = private { value : string; expires_at : float }

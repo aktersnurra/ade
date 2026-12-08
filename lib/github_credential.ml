@@ -6,6 +6,13 @@ type input = {
   permissions : (string * string) list;
 }
 
+type app = {
+  app_id : string;
+  installation_id : string;
+  private_key : Secret.t;
+  permissions : (string * string) list;
+}
+
 type config = {
   app_id : string;
   installation_id : string;
@@ -18,7 +25,7 @@ type config = {
 type error = Github_error.t =
   | Missing_private_key of string
   | Invalid_config of string
-  | Exchange_failed of { status : int; body : string }
+  | Exchange_failed of { status : int; body : string; requested : string list }
   | Malformed_response of string
   | Signing_failed of string
   | Scope_exceeded of string
@@ -40,23 +47,6 @@ let string_field table key =
       | None -> Error (Invalid_config ("missing " ^ key)))
   | _ -> Error (Invalid_config "expected a table")
 
-let string_list_field table key =
-  match table with
-  | Otoml.TomlTable pairs | Otoml.TomlInlineTable pairs -> (
-      match List.assoc_opt key pairs with
-      | Some (Otoml.TomlArray values) ->
-          List.fold_left
-            (fun acc value ->
-              let* acc = acc in
-              match value with
-              | Otoml.TomlString s -> Ok (s :: acc)
-              | _ -> Error (Invalid_config (key ^ " must contain only strings")))
-            (Ok []) values
-          |> Result.map List.rev
-      | Some _ -> Error (Invalid_config (key ^ " must be an array"))
-      | None -> Ok [])
-  | _ -> Error (Invalid_config "expected a table")
-
 let pairs_field table key =
   match table with
   | Otoml.TomlTable pairs | Otoml.TomlInlineTable pairs -> (
@@ -74,7 +64,7 @@ let pairs_field table key =
       | None -> Ok [])
   | _ -> Error (Invalid_config "expected a table")
 
-let parse_input table =
+let parse_app table =
   let* app_id = string_field table "app_id" in
   let* installation_id = string_field table "installation_id" in
   let* key_reference = string_field table "private_key_path" in
@@ -82,13 +72,12 @@ let parse_input table =
     Result.map_error (fun reason -> Invalid_config reason)
       (Secret.of_reference key_reference)
   in
-  let* repositories = string_list_field table "repositories" in
   let* permissions = pairs_field table "permissions" in
-  Ok ({ app_id; installation_id; private_key; repositories; permissions } : input)
+  Ok ({ app_id; installation_id; private_key; permissions } : app)
 
 (* The token request names repositories without their owner: an installation
    belongs to one account, so every declared repository must be under it. *)
-let repository_names (config : input) =
+let repository_names repositories =
   let split full =
     match String.split_on_char '/' full with
     | [ owner; name ] when owner <> "" && name <> "" -> Ok (Some owner, name)
@@ -101,7 +90,7 @@ let repository_names (config : input) =
         let* acc = acc in
         let* entry = split full in
         Ok (entry :: acc))
-      (Ok []) config.repositories
+      (Ok []) repositories
     |> Result.map List.rev
   in
   match List.sort_uniq String.compare (List.filter_map fst parsed) with
@@ -119,49 +108,85 @@ let level_rank = function "read" -> Some 1 | "write" -> Some 2 | _ -> None
 let valid_permission_name name =
   name <> "" && String.for_all (function 'a' .. 'z' | '_' -> true | _ -> false) name
 
-(* A token with no declared repositories reaches every repository the App is
-   installed on, which is exactly the blast radius the design tries to avoid. *)
-let validate (config : input) =
-  if config.app_id = "" then Error (Invalid_config "app_id is empty")
-  else if config.installation_id = "" then
+let validate_app (app : app) =
+  if app.app_id = "" then Error (Invalid_config "app_id is empty")
+  else if app.installation_id = "" then
     Error (Invalid_config "installation_id is empty")
-  else if config.repositories = [] then
-    Error
-      (Invalid_config
-         "no repositories declared; the token would reach every repository the \
-          App is installed on")
-  else if config.permissions = [] then
+  else if app.permissions = [] then
     Error
       (Invalid_config
          "no permissions declared; the token would carry the App's full \
           installation authority")
   else
-    let* names = repository_names config in
     match
       List.find_opt
         (fun (name, level) -> not (valid_permission_name name && level_rank level <> None))
-        config.permissions
+        app.permissions
     with
     | Some (name, level) ->
         Error
           (Invalid_config
              (Printf.sprintf "permission %s = %s; expected read or write" name
                 (Filename.quote level)))
-    | None -> Ok { app_id = config.app_id; installation_id = config.installation_id;
-                   private_key = config.private_key; repositories = config.repositories;
-                   permissions = config.permissions; names }
+    | None -> Ok app
+
+(* A token with no repositories reaches every repository the App is installed
+   on, which is exactly the blast radius the design tries to avoid. *)
+let scope (app : app) ~repositories =
+  if repositories = [] then
+    Error
+      (Invalid_config
+         "no repositories to scope the token to; it would reach every repository \
+          the App is installed on")
+  else
+    let* names = repository_names repositories in
+    Ok { app_id = app.app_id; installation_id = app.installation_id;
+         private_key = app.private_key; repositories; permissions = app.permissions; names }
+
+let validate (input : input) =
+  let* app =
+    validate_app { app_id = input.app_id; installation_id = input.installation_id;
+                   private_key = input.private_key; permissions = input.permissions }
+  in
+  scope app ~repositories:input.repositories
 
 let load_config table =
   let* () = match table with
     | Otoml.TomlTable fields | Otoml.TomlInlineTable fields -> (
         match List.find_opt (fun (key, _) ->
             not (List.mem key [ "app_id"; "installation_id"; "private_key_path";
-                               "repositories"; "permissions" ])) fields with
+                               "permissions" ])) fields with
         | None -> Ok ()
+        | Some ("repositories", _) ->
+            Error
+              (Invalid_config
+                 "repositories is no longer declared: the token reaches the GitHub \
+                  origins of the [[repo]] entries; remove it")
         | Some (key, _) -> Error (Invalid_config ("unknown key " ^ key)))
     | _ -> Error (Invalid_config "expected a table") in
-  let* input = parse_input table in
-  validate input
+  let* app = parse_app table in
+  validate_app app
+
+(* git stores a GitHub remote in one of these forms, with or without .git. A
+   host that only starts with github.com is someone else's. *)
+let repository_of_remote remote =
+  let path =
+    List.find_map
+      (fun prefix ->
+        if String.starts_with ~prefix remote then
+          Some (String.sub remote (String.length prefix)
+                  (String.length remote - String.length prefix))
+        else None)
+      [ "git@github.com:"; "ssh://git@github.com/"; "https://github.com/" ]
+  in
+  Option.bind path (fun path ->
+      let path =
+        if String.ends_with ~suffix:".git" path then String.sub path 0 (String.length path - 4)
+        else path
+      in
+      match String.split_on_char '/' path with
+      | [ owner; name ] when owner <> "" && name <> "" -> Some (owner ^ "/" ^ name)
+      | _ -> None)
 
 type http_post =
   url:string -> bearer:string -> body:string -> (int * string, string) result
@@ -173,11 +198,10 @@ let request_body config =
     (`Assoc [ "repositories", `List (List.map (fun name -> `String name) config.names);
               "permissions", `Assoc (List.map (fun (name, level) -> name, `String level) config.permissions) ])
 
-let digest_hex config =
+let digest_hex (config : app) =
   let json = `Assoc [ "app_id", `String config.app_id;
       "installation_id", `String config.installation_id;
       "key", `String (Secret.describe config.private_key);
-      "repositories", `List (List.map (fun repo -> `String repo) (List.sort String.compare config.repositories));
       "permissions", `Assoc (List.map (fun (key, value) -> key, `String value)
         (List.sort (fun (a, _) (b, _) -> String.compare a b) config.permissions)) ] in
   Digestif.SHA256.(digest_string (Yojson.Safe.to_string json) |> to_hex)
@@ -231,7 +255,7 @@ let check_granted_scope config json =
       | None -> Ok ())
   | _ -> Error (Scope_exceeded "the response does not state its permissions")
 
-let private_key config = config.private_key
+let private_key (app : app) = app.private_key
 
 let token_url config =
   "https://api.github.com/app/installations/" ^ config.installation_id
@@ -385,7 +409,7 @@ let exchange ~post config ~jwt ~now =
   match post ~url:(token_url config) ~bearer:jwt ~body with
   | Error reason -> Error (Malformed_response reason)
   | Ok (status, body) when status < 200 || status >= 300 ->
-      Error (Exchange_failed { status; body })
+      Error (Exchange_failed { status; body; requested = config.repositories })
   | Ok (_, body) -> (
       match Yojson.Safe.from_string body with
       | exception Yojson.Json_error reason -> Error (Malformed_response reason)

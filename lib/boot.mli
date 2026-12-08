@@ -37,6 +37,12 @@ type services = {
 (** The host-side effects, injectable so tests never start a real agent or
     contact GitHub. *)
 
+val github_repositories :
+  runner:Process_runner.t -> git:string -> string list -> (string list, Ade_error.t) result
+(** The [owner/name] of each repository's GitHub origin, sorted and without
+    duplicates. A repository whose origin is elsewhere, or that has none, adds
+    nothing. The GitHub App token is scoped to these at every start. *)
+
 val default_services : paths:State_paths.t -> services
 (** Real ssh-agent, a GitHub App token when the declaration has a
     [[credentials.github]] table, and an Anthropic API key when it has
