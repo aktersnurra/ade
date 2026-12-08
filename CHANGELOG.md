@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-08
+
+- **mise for toolchains**: `provision/arch.sh` installs mise from `mise.run`,
+  puts its shims on `PATH`, and trusts mise config under `/workspace` in the
+  guest. Repositories declare toolchains in `mise.toml`. The shipped allowlists
+  add mise's installer and version hosts. The README's "Toolchains" section
+  explains why a host that uses mise should run in paranoid mode.
+- **`/nix` is no longer a reserved guest path**, so a declaration may mount
+  there.
+
 ## 2026-11-01
 
 - **Repositories as bundles** (#17): `[[repo]] host = "..."` replaces clone

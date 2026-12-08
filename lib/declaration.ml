@@ -301,7 +301,7 @@ let parse_services table =
    /run/ade/secrets, the storage-backed /workspace (whose export must never
    carry host files), or the maintenance mount points. *)
 let reserved_guest_paths =
-  [ "/bin"; "/boot"; "/dev"; "/etc"; "/lib"; "/lib64"; "/nix"; "/proc"; "/run";
+  [ "/bin"; "/boot"; "/dev"; "/etc"; "/lib"; "/lib64"; "/proc"; "/run";
     "/sbin"; "/sys"; "/tmp"; "/usr"; "/var"; "/workspace"; "/inbox"; "/outbox"; "/mnt/ade-export";
     "/mnt/ade-import" ]
 

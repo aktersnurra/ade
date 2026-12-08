@@ -67,6 +67,10 @@ hosts = [
   "claude.ai",
   "downloads.claude.ai",
   "api.anthropic.com",
+  # mise's installer and version lists (see "Toolchains" in the README).
+  "mise.run",
+  "mise.jdx.dev",
+  "mise-versions.jdx.dev",
 ]
 cidrs = []
 

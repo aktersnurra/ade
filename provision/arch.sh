@@ -24,6 +24,30 @@ cat > /etc/profile.d/ade-path.sh <<'EOF'
 export PATH="$HOME/.local/bin:$PATH"
 EOF
 
+# mise manages language toolchains: an agent lists a tool in a repository's
+# mise.toml and `mise install` fetches it. Arch Linux ARM does not package
+# mise, so it comes from its own installer, into ~/.local/bin as well.
+curl -fsSL https://mise.run | sh
+
+# Shims rather than `mise activate`: agents run commands in non-interactive
+# shells, where activate's prompt hook never fires. Herdr panes get it from
+# bash.bashrc.
+cat > /etc/profile.d/ade-mise.sh <<'EOF'
+export PATH="$HOME/.local/share/mise/shims:$PATH"
+EOF
+grep -qxF '. /etc/profile.d/ade-mise.sh' /etc/bash.bashrc 2>/dev/null \
+  || echo '. /etc/profile.d/ade-mise.sh' >> /etc/bash.bashrc
+
+# In the guest, mise's trust guards nothing: whoever can edit a mise.toml can
+# already run any code here. Trusting the repositories in /workspace keeps an
+# [env] or [hooks] section from stopping an agent at a prompt it cannot answer.
+# The host is another matter; see "Toolchains" in the README.
+install -d /etc/mise
+cat > /etc/mise/config.toml <<'EOF'
+[settings]
+trusted_config_paths = ["/workspace"]
+EOF
+
 # Claude Code's telemetry, error reporting and auto-updater are not needed to
 # work, and a log-intake host is a route out the egress proxy would otherwise
 # have to judge. Herdr panes get it from bash.bashrc.

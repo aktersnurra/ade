@@ -473,6 +473,8 @@ proxy = "127.0.0.1:3128"|} valid_toml));
             (rejects_mount "reserved" ~guest:"/run/ade/secrets");
           Alcotest.test_case "above maintenance" `Quick
             (rejects_mount "reserved" ~guest:"/mnt");
+          Alcotest.test_case "nix is not reserved" `Quick (fun () ->
+              ignore (load_ok (with_mounts (mount_table ~host:"/data" ~guest:"/nix" ()))));
           Alcotest.test_case "unknown mode" `Quick
             (rejects_mount "mount mode" ~mode:"copy" ~guest:"/src/a");
           Alcotest.test_case "unknown key" `Quick

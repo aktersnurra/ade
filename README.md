@@ -117,11 +117,51 @@ ln -sfn /opt/nvim ~/.config/nvim
 ```
 
 `provision/arch.sh` installs git, jujutsu, base-devel, openssh, ripgrep, fd,
-nodejs, npm and python, then Herdr (`herdr.dev/install.sh`) and Claude Code (its
-native installer). Agents run as root in the guest and may `pacman -S` more, so
-the shipped allowlists include the Arch mirror hosts. SmolVM's allowlist is
-DNS-level and the Arch mirrors redirect between hosts, so expect to add one when
-a mirror changes.
+nodejs, npm and python, then Herdr (`herdr.dev/install.sh`), Claude Code (its
+native installer) and mise (`mise.run`). Agents run as root in the guest and may
+`pacman -S` more, so the shipped allowlists include the Arch mirror hosts.
+SmolVM's allowlist is DNS-level and the Arch mirrors redirect between hosts, so
+expect to add one when a mirror changes.
+
+## Toolchains
+
+Language toolchains come from [mise](https://mise.jdx.dev), declared per
+repository in its `mise.toml`:
+
+```toml
+[tools]
+elixir = "1.18"
+erlang = "27"
+opam = "2"
+```
+
+Agents edit `mise.toml` like any other file and run `mise install`; tools land
+in the guest's `~/.local/share/mise` and stay until `ade rm`. Commands find them
+through mise's shims on `PATH`. The guest trusts every config under
+`/workspace` (`/etc/mise/config.toml`), since anything there can already run
+code in the guest.
+
+The shipped allowlists add `mise.run` and `mise.jdx.dev` for the installer and
+`mise-versions.jdx.dev` for version lists; tools download from their own
+hosts, most from GitHub releases. Elixir comes from `builds.hex.pm`. On Arch,
+Erlang compiles from source; `pacman -S erlang` is faster if any version will
+do. For OCaml, mise installs only `opam`; compilers still come from opam
+switches and `opam.ocaml.org`.
+
+A `mise.toml` comes back with the agents' branches, and on the host it runs:
+an `[env]` or `[hooks]` section executes when mise loads the file, and by
+default `mise install`, `mise exec` and `mise run` trust their config without
+asking. If you use mise on the host, turn on paranoid mode in
+`~/.config/mise/config.toml`, so each project config needs `mise trust` again
+after every change:
+
+```toml
+[settings]
+paranoid = true
+```
+
+Then review a changed `mise.toml` before trusting it, as you would a build
+script.
 
 ## Mounts
 
