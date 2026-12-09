@@ -13,13 +13,17 @@ val threshold : float
 val due : now:float -> expires_at:float -> bool
 (** Less than {!threshold} remains, or the token has expired. *)
 
-type record = {
+type token = {
   expires_at : float;  (** when the active token expires, Unix time *)
   refreshed_at : float;  (** when it was minted *)
+}
+
+type record = {
+  token : token option;  (** [None] until a token is recorded *)
   last_error : string option;  (** why the latest attempt since then failed *)
 }
 (** Written by every rotation, and by the refresher when one fails. It holds no
-    token. *)
+    token, only when one expires. *)
 
 val load : paths:State_paths.t -> Workbench_name.t -> (record option, Ade_error.t) result
 (** [None] before the first token. *)
@@ -43,8 +47,10 @@ val tick :
   outcome
 (** One check. A machine that is stopped, stopping or gone ends the refresher;
     one smolvm could not report on is treated as still running. When the
-    recorded token is {!due}, [rotate] runs under the workbench lock, which
-    writes the new record; when it fails, its error is added to the old one. *)
+    recorded token is {!due}, or none is recorded, [rotate] runs under the
+    workbench lock and writes the new record. When it fails or raises, its
+    error joins the record as it stands, still under the lock. A lock another
+    ADE operation holds skips the tick. *)
 
 val ensure : paths:State_paths.t -> Declaration.t -> (unit, Ade_error.t) result
 (** Run [ade credentials serve] for the declaration in the background unless

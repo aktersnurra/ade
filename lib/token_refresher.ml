@@ -3,24 +3,30 @@ let ( let* ) = Result.bind
 let threshold = 900.
 let due ~now ~expires_at = expires_at -. now < threshold
 
-type record = { expires_at : float; refreshed_at : float; last_error : string option }
+type token = { expires_at : float; refreshed_at : float }
+type record = { token : token option; last_error : string option }
 
 let invalid path reason =
   Ade_error.Runtime_output_invalid { context = path; reason }
 
+let nullable f = function None -> `Null | Some value -> f value
+
 let to_json record =
   `Assoc
-    [ ("expires_at", `Float record.expires_at);
-      ("refreshed_at", `Float record.refreshed_at);
-      ("last_error", match record.last_error with None -> `Null | Some error -> `String error) ]
+    [ ("expires_at", nullable (fun t -> `Float t.expires_at) record.token);
+      ("refreshed_at", nullable (fun t -> `Float t.refreshed_at) record.token);
+      ("last_error", nullable (fun e -> `String e) record.last_error) ]
 
 let of_json file json =
   let module J = Yojson.Safe.Util in
   try
-    Ok
-      { expires_at = J.to_number (J.member "expires_at" json);
-        refreshed_at = J.to_number (J.member "refreshed_at" json);
-        last_error = J.to_string_option (J.member "last_error" json) }
+    let token =
+      match J.member "expires_at" json, J.member "refreshed_at" json with
+      | `Null, `Null -> None
+      | expires_at, refreshed_at ->
+          Some { expires_at = J.to_number expires_at; refreshed_at = J.to_number refreshed_at }
+    in
+    Ok { token; last_error = J.to_string_option (J.member "last_error" json) }
   with J.Type_error (reason, _) -> Error (invalid file reason)
 
 let load ~paths name =
@@ -33,7 +39,7 @@ let load ~paths name =
     | json -> Result.map Option.some (of_json path json)
 
 (* Written beside itself and renamed, so a reader sees the whole old record or
-   the whole new one. *)
+   the whole new one. Every writer holds the workbench lock. *)
 let save ~paths name record =
   let path = State_paths.github_token_file paths name in
   let* () = State_paths.ensure_dir (Filename.dirname path) in
@@ -50,29 +56,46 @@ let save ~paths name record =
 
 type outcome = Not_due | Refreshed | Busy | Failed of Ade_error.t | Machine_gone
 
+(* The failure joins the record as it stands now, read under the lock, so a
+   token another command minted meanwhile is never overwritten. *)
+let record_failure ~paths name error =
+  let token =
+    match load ~paths name with Ok (Some r) -> r.token | Ok None | Error _ -> None
+  in
+  ignore (save ~paths name { token; last_error = Some (Ade_error.to_string error) })
+
 let tick ~paths ~name ~now ~machine ~rotate =
   match machine () with
   | Ok (Smolvm.Absent | Created | Stopped | Stopping) -> Machine_gone
   | Ok (Running | Booting | Failed _) | Error _ -> (
       (* An unreadable record is not trusted to say the token is fresh. *)
-      let recorded = match load ~paths name with Ok recorded -> recorded | Error _ -> None in
       let is_due =
-        match recorded with Some r -> due ~now ~expires_at:r.expires_at | None -> true
+        match load ~paths name with
+        | Ok (Some { token = Some t; _ }) -> due ~now ~expires_at:t.expires_at
+        | Ok (Some { token = None; _ }) | Ok None | Error _ -> true
       in
       if not is_due then Not_due
       else
         match Workbench_lock.acquire paths name with
-        | Error _ -> Busy
-        | Ok lock -> (
-            let rotated = Fun.protect ~finally:(fun () -> Workbench_lock.release lock) rotate in
-            match rotated with
-            | Ok () -> Refreshed
-            | Error error ->
-                Option.iter
-                  (fun r ->
-                    ignore (save ~paths name { r with last_error = Some (Ade_error.to_string error) }))
-                  recorded;
-                Failed error))
+        | Error (Ade_error.Operation_refused _) -> Busy
+        | Error error -> Failed error
+        | Ok lock ->
+            Fun.protect ~finally:(fun () -> Workbench_lock.release lock) (fun () ->
+                (* Signing writes a temporary file and spawns processes; an
+                   exception there must not end the refresher, or the token
+                   lapses with nothing left to renew it. *)
+                let rotated =
+                  try rotate () with
+                  | exn ->
+                      Error
+                        (Ade_error.Operation_refused
+                           { operation = "refresh GitHub token"; reason = Printexc.to_string exn })
+                in
+                match rotated with
+                | Ok () -> Refreshed
+                | Error error ->
+                    record_failure ~paths name error;
+                    Failed error))
 
 let refused operation reason = Ade_error.Operation_refused { operation; reason }
 let pid_file paths name = State_paths.refresher_pid_file paths name
@@ -103,14 +126,18 @@ let clock time =
     tm.tm_hour tm.tm_min
 
 let describe ~now ~clock ~running recorded =
-  match recorded with
-  | None -> "no token minted yet"
-  | Some r ->
-      let validity = if r.expires_at > now then "token valid until " else "token expired at " in
-      String.concat "; "
-        ((validity ^ clock r.expires_at)
-         :: (if running then [] else [ "refresher not running" ])
-         @ Option.to_list (Option.map (fun e -> "last refresh failed: " ^ e) r.last_error))
+  let token, last_error =
+    match recorded with Some r -> (r.token, r.last_error) | None -> (None, None)
+  in
+  let validity =
+    match token with
+    | Some t when t.expires_at > now -> "token valid until " ^ clock t.expires_at
+    | Some t -> "token expired at " ^ clock t.expires_at
+    | None -> "no token minted yet"
+  in
+  String.concat "; "
+    ((validity :: (if running then [] else [ "refresher not running" ]))
+     @ Option.to_list (Option.map (fun e -> "last refresh failed: " ^ e) last_error))
 
 let say message =
   Printf.printf "%s %s\n%!" (clock (Unix.gettimeofday ())) message
@@ -136,7 +163,12 @@ let serve ~paths ~declaration_path ~machine ~rotate =
       say "holding the App key";
       let rotate () =
         let* current = Declaration.load declaration_path in
-        rotate ~reader current
+        (* Without the table a rotation would do nothing and still succeed. *)
+        if Declaration.github_credential current = None then
+          Error
+            (refused "refresh GitHub token"
+               "the declaration no longer has [credentials.github]; restart the workbench")
+        else rotate ~reader current
       in
       let rec loop () =
         match tick ~paths ~name ~now:(Unix.gettimeofday ()) ~machine:(machine name) ~rotate with
@@ -147,8 +179,8 @@ let serve ~paths ~declaration_path ~machine ~rotate =
             (match outcome with
              | Refreshed -> (
                  match load ~paths name with
-                 | Ok (Some r) -> say ("refreshed; valid until " ^ clock r.expires_at)
-                 | Ok None | Error _ -> say "refreshed")
+                 | Ok (Some { token = Some t; _ }) -> say ("refreshed; valid until " ^ clock t.expires_at)
+                 | Ok _ | Error _ -> say "refreshed")
              | Failed error -> say ("refresh failed: " ^ Ade_error.to_string error)
              | Not_due | Busy | Machine_gone -> ());
             Unix.sleepf 60.;

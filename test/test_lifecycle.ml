@@ -141,6 +141,20 @@ let starting_a_running_machine_restores_its_daemons () =
   check_outcome "start" Lifecycle.Converged (Lifecycle.start lifecycle (declaration ()));
   Alcotest.(check (list string)) "ensured" [ "proxy"; "refresher" ] (List.rev !ensured)
 
+(* The machine and its current token are fine; a refresher that cannot start is
+   reported, and the command goes on. *)
+let a_running_machine_survives_a_refresher_that_fails () =
+  let services =
+    { services with
+      Boot.ensure_refresher =
+        (fun _ -> Error (Ade_error.Operation_refused { operation = "start token refresher"; reason = "no key" })) }
+  in
+  let fake = { state = "running"; calls = []; last_argv = []; stdins = []; exec_status = 0; stop_status = 0 } in
+  let smolvm = Smolvm.make ~executable:"/usr/bin/true" ~runner:(runner fake) in
+  let paths = State_paths.make ~root:(temp_root ()) () in
+  let lifecycle = Lifecycle.make ~services ~smolvm ~paths in
+  check_outcome "start" Lifecycle.Converged (Lifecycle.start lifecycle (declaration ()))
+
 let starting_a_stopped_machine_starts_it () =
   let fake, lifecycle = setup "stopped" in
   check_outcome "start" Lifecycle.Changed (Lifecycle.start lifecycle (declaration ()));
@@ -489,6 +503,29 @@ let another_process_holding_the_lock_refuses () =
        | Error error ->
            Alcotest.failf "lock not released with its owner: %s" (Ade_error.to_string error))
 
+(* The token refresher holds the lock for the seconds a rotation takes; a
+   command arriving then waits for it instead of being refused. *)
+let a_waiting_acquire_gets_the_lock_once_released () =
+  let paths = State_paths.make ~root:(temp_root ()) () in
+  let name = lock_name () in
+  let ready_read, ready_write = Unix.pipe () in
+  match Unix.fork () with
+  | 0 ->
+      (match Workbench_lock.acquire paths name with
+       | Ok _ -> ignore (Unix.write_substring ready_write "1" 0 1)
+       | Error _ -> ignore (Unix.write_substring ready_write "0" 0 1));
+      Unix.sleepf 0.5;
+      Unix._exit 0
+  | child ->
+      let flag = Bytes.create 1 in
+      ignore (Unix.read ready_read flag 0 1);
+      if Bytes.to_string flag <> "1" then Alcotest.fail "the child could not take the lock";
+      let result = Workbench_lock.acquire ~wait:10.0 paths name in
+      ignore (Unix.waitpid [] child);
+      match result with
+      | Ok lock -> Workbench_lock.release lock
+      | Error error -> Alcotest.failf "waited and still refused: %s" (Ade_error.to_string error)
+
 (* Refresh only ever installs into a running machine that has a GitHub App;
    anything else is left for the next start, which mints anyway. *)
 let refresh_with ?(repo = false) ~state ~github () =
@@ -642,6 +679,7 @@ let () =
         [ Alcotest.test_case "unsettled" `Quick unsettled_machines_do_not_converge;
           Alcotest.test_case "running" `Quick starting_a_running_machine_converges;
           Alcotest.test_case "restores daemons" `Quick starting_a_running_machine_restores_its_daemons;
+          Alcotest.test_case "refresher fails" `Quick a_running_machine_survives_a_refresher_that_fails;
           Alcotest.test_case "stopped" `Quick starting_a_stopped_machine_starts_it;
           Alcotest.test_case "stop stopped" `Quick stopping_a_stopped_machine_converges;
           Alcotest.test_case "stop running" `Quick stopping_a_running_machine_stops_it;
@@ -682,5 +720,6 @@ let () =
           Alcotest.test_case "status" `Quick status_reports_observed_state;
           Alcotest.test_case "lock" `Quick the_lock_excludes_a_second_operation;
           Alcotest.test_case "leftover lock file" `Quick a_leftover_lock_file_does_not_block;
-          Alcotest.test_case "other process" `Quick another_process_holding_the_lock_refuses ] )
+          Alcotest.test_case "other process" `Quick another_process_holding_the_lock_refuses;
+          Alcotest.test_case "waits" `Quick a_waiting_acquire_gets_the_lock_once_released ] )
     ]

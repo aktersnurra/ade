@@ -69,7 +69,7 @@ let a_complete_config_is_accepted () =
 (* GitHub rejects a JWT whose iat is ahead of its own clock, and requires the
    window to stay within ten minutes. *)
 let the_jwt_window_satisfies_github () =
-  let claims = Github_credential.jwt_claims (config ()) ~now in
+  let claims = Github_credential.jwt_claims (Github_credential.app (config ())) ~now in
   Alcotest.(check bool) "names the app" true (contains claims {|"iss":"123456"|});
   Alcotest.(check bool) "backdates iat" true (contains claims {|"iat":1756499940|});
   Alcotest.(check bool) "expires within ten minutes" true
@@ -215,7 +215,7 @@ let base64url_never_emits_padding_or_unsafe_characters () =
   done
 
 let the_signing_input_has_two_dot_separated_segments () =
-  let input = Github_credential.signing_input (config ()) ~now in
+  let input = Github_credential.signing_input (Github_credential.app (config ())) ~now in
   match String.split_on_char '.' input with
   | [ header; payload ] ->
       Alcotest.(check bool) "header present" true (String.length header > 0);
@@ -224,7 +224,7 @@ let the_signing_input_has_two_dot_separated_segments () =
 
 let a_signed_jwt_has_three_segments () =
   let signer _ = Ok "raw-signature-bytes" in
-  match Github_credential.sign_jwt ~signer (config ()) ~now with
+  match Github_credential.sign_jwt ~signer (Github_credential.app (config ())) ~now with
   | Error e -> Alcotest.failf "sign: %s" (Github_credential.describe_error e)
   | Ok jwt ->
       Alcotest.(check int) "segments" 3 (List.length (String.split_on_char '.' jwt))
@@ -233,7 +233,7 @@ let a_signed_jwt_has_three_segments () =
    GitHub would reject with a less useful error. *)
 let a_signing_failure_is_reported () =
   let signer _ = Error "no such key" in
-  match Github_credential.sign_jwt ~signer (config ()) ~now with
+  match Github_credential.sign_jwt ~signer (Github_credential.app (config ())) ~now with
   | Error (Github_credential.Signing_failed reason) ->
       Alcotest.(check bool) "keeps the cause" true (contains reason "no such key")
   | Error e -> Alcotest.failf "unexpected: %s" (Github_credential.describe_error e)
@@ -308,7 +308,7 @@ let signing_io_failure_removes_temporary_key () =
   Fun.protect ~finally:(fun () -> Option.iter (fun path ->
       try Sys.remove path with Sys_error _ -> ()) !key_file) (fun () ->
       let result = Github_credential.openssl_signer ~runner ~openssl:"unused"
-          ~reader:(fun _ -> Ok fake_pem) (config ()) "input" in
+          ~reader:(fun _ -> Ok fake_pem) (Github_credential.app (config ())) "input" in
       Alcotest.(check bool) "structured failure" true (Result.is_error result);
       match !key_file with
       | None -> Alcotest.fail "signer not reached"
@@ -323,7 +323,7 @@ let a_key_that_is_not_pem_is_refused_by_reference () =
   let path = key_path () in
   let config = config ~private_key_path:path () in
   match Github_credential.openssl_signer ~runner ~openssl:"unused"
-          ~reader:(fun _ -> Ok (value ^ "\n")) config "input" with
+          ~reader:(fun _ -> Ok (value ^ "\n")) (Github_credential.app config) "input" with
   | Ok _ -> Alcotest.fail "expected a refusal"
   | Error reason ->
       Alcotest.(check bool) "openssl not run" false !reached;
@@ -342,8 +342,11 @@ let github_remotes_name_their_repository () =
           (Hegel.Generators.text ~alphabet:"abcdefghijklmnopqrstuvwxyz0123456789-_." ~min_size:1 ()) in
       Hegel.assume tc (name <> "." && name <> ".." && not (String.ends_with ~suffix:".git" name));
       let prefix = Hegel.draw_silent tc (Hegel.Generators.sampled_from
-          [ "git@github.com:"; "ssh://git@github.com/"; "https://github.com/" ]) in
-      let suffix = Hegel.draw_silent tc (Hegel.Generators.sampled_from [ ""; ".git" ]) in
+          [ "git@github.com:"; "ssh://git@github.com/"; "https://github.com/";
+            "ssh://git@github.com:22/"; "https://user@github.com/"; "https://GitHub.com/";
+            "github.com:"; "ssh://github.com/"; "git+ssh://git@github.com/";
+            "git://github.com/"; "http://github.com/"; "https://github.com:443/" ]) in
+      let suffix = Hegel.draw_silent tc (Hegel.Generators.sampled_from [ ""; ".git"; "/"; ".git/" ]) in
       let remote = prefix ^ owner ^ "/" ^ name ^ suffix in
       Hegel.require tc ~msg:"names owner/name"
         (Github_credential.repository_of_remote remote = Some (owner ^ "/" ^ name)))
@@ -354,7 +357,56 @@ let other_remotes_name_no_repository () =
       Alcotest.(check (option string)) remote None (Github_credential.repository_of_remote remote))
     [ "git@gitlab.com:owner/repo.git"; "https://github.com.evil.example/owner/repo";
       "https://github.com/owner"; "https://github.com/owner/repo/extra";
-      "/home/user/code/repo"; "" ]
+      "/home/user/code/repo"; ""; "git@github-work:owner/repo.git";
+      "https://evil.example/github.com/owner/repo"; "file:///github.com/owner/repo";
+      "https://github.com@evil.example/owner/repo" ]
+
+(* A token covers one account's repositories: the installation's. The rest
+   are set aside for the caller to report, never silently renamed under it. *)
+let repositories_split_by_account () =
+  Hegel.run_hegel_test ~database_key:"github-account" (fun tc ->
+      let owners = [| "me"; "Me"; "org"; "other" |] in
+      let all =
+        Array.of_list
+          (List.concat_map (fun o -> List.map (fun n -> o ^ "/" ^ n) [ "a"; "b"; "c" ])
+             (Array.to_list owners))
+      in
+      let picks =
+        Hegel.draw ~label:"repositories" tc
+          (Hegel.Generators.lists
+             (Hegel.Generators.integers ~min_value:0 ~max_value:(Array.length all - 1) ())
+             ~max_size:8 ())
+      in
+      let repositories = List.map (fun i -> all.(i)) picks in
+      let account =
+        owners.(Hegel.draw ~label:"account" tc
+                  (Hegel.Generators.integers ~min_value:0 ~max_value:3 ()))
+      in
+      let kept, others = Github_credential.within_account ~account repositories in
+      let owner_of r = String.lowercase_ascii (List.hd (String.split_on_char '/' r)) in
+      Hegel.require tc ~msg:"partition"
+        (List.sort compare (kept @ others) = List.sort compare repositories);
+      Hegel.require tc ~msg:"kept are the account's"
+        (List.for_all (fun r -> owner_of r = String.lowercase_ascii account) kept);
+      Hegel.require tc ~msg:"others are not"
+        (List.for_all (fun r -> owner_of r <> String.lowercase_ascii account) others))
+
+let the_installation_names_its_account () =
+  let requested = ref "" in
+  let get ~url ~bearer:_ =
+    requested := url;
+    Ok (200, {|{"id":78901234,"account":{"login":"OrgName","type":"Organization"}}|})
+  in
+  let app = Github_credential.app (config ()) in
+  (match Github_credential.installation_account ~get app ~jwt:"jwt" with
+   | Ok account -> Alcotest.(check string) "login" "OrgName" account
+   | Error e -> Alcotest.failf "lookup: %s" (Github_credential.describe_error e));
+  Alcotest.(check string) "url" "https://api.github.com/app/installations/78901234" !requested;
+  let refused ~url:_ ~bearer:_ = Ok (404, {|{"message":"Not Found"}|}) in
+  match Github_credential.installation_account ~get:refused app ~jwt:"jwt" with
+  | Ok _ -> Alcotest.fail "expected a refusal"
+  | Error e ->
+      Alcotest.(check bool) "status" true (contains (Github_credential.describe_error e) "404")
 
 let app_table ?(extra = "") () =
   Printf.sprintf
@@ -398,7 +450,9 @@ let () =
           Alcotest.test_case "declared list" `Quick a_declared_repository_list_is_refused;
           Alcotest.test_case "requests them" `Quick scoping_requests_the_given_repositories;
           Alcotest.test_case "nothing" `Quick scoping_to_nothing_is_refused;
-          Alcotest.test_case "two owners" `Quick scoping_across_owners_is_refused ] );
+          Alcotest.test_case "two owners" `Quick scoping_across_owners_is_refused;
+          Alcotest.test_case "by account" `Quick repositories_split_by_account;
+          Alcotest.test_case "account" `Quick the_installation_names_its_account ] );
       ( "configuration",
         [ Alcotest.test_case "no repositories" `Quick a_config_without_repositories_is_refused;
           Alcotest.test_case "no permissions" `Quick a_config_without_permissions_is_refused;

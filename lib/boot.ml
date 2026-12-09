@@ -19,22 +19,37 @@ type services = {
 let ( let* ) = Result.bind
 
 let refused reason = Ade_error.Operation_refused { operation = "start"; reason }
+let warning message = prerr_endline ("ade: warning: " ^ message)
 
 (* git config exits 1 for a key that is not set, so a repository without an
-   origin is one the token need not reach; any other failure is an error. *)
-let github_repositories ~runner ~git sources =
-  let origin directory =
-    let* output =
-      Host_git.output ~runner ~git ~directory [ "config"; "--get"; "remote.origin.url" ]
-    in
+   origin is one the token need not reach; any other failure is an error. The
+   URL is then asked of git as it will use it, with url.*.insteadOf applied. *)
+let github_repositories ~runner ~git ~warn sources =
+  let read directory args =
+    let* output = Host_git.output ~runner ~git ~directory args in
     match output.Process_runner.status with
-    | 0 -> Ok (Github_credential.repository_of_remote (String.trim output.stdout))
+    | 0 -> Ok (Some (String.trim output.stdout))
     | 1 -> Ok None
     | status ->
         Error
           (Ade_error.Runtime_failed
-             { argv = [ git; "-C"; directory; "config"; "--get"; "remote.origin.url" ];
-               status; stderr = output.stderr })
+             { argv = git :: "-C" :: directory :: args; status; stderr = output.stderr })
+  in
+  let origin directory =
+    let* configured = read directory [ "config"; "--get"; "remote.origin.url" ] in
+    match configured with
+    | None -> Ok None
+    | Some _ -> (
+        let* url = read directory [ "ls-remote"; "--get-url"; "origin" ] in
+        let url = Option.value url ~default:"" in
+        match Github_credential.repository_of_remote url with
+        | Some repository -> Ok (Some repository)
+        | None ->
+            warn
+              (Printf.sprintf
+                 "%s: origin %s is not a github.com remote; the GitHub token does not reach it"
+                 directory url);
+            Ok None)
   in
   let* repositories =
     List.fold_left
@@ -46,7 +61,7 @@ let github_repositories ~runner ~git sources =
   in
   Ok (List.sort_uniq String.compare repositories)
 
-let github_config ~paths declaration app =
+let github_config ?reader ~paths declaration app =
   let* repos = Host_mount.repos_for_declaration ~paths declaration in
   let* git =
     match Process_runner.find_executable "git" with
@@ -54,8 +69,32 @@ let github_config ~paths declaration app =
     | None -> Error (Ade_error.Runtime_unavailable { executable = "git" })
   in
   let* repositories =
-    github_repositories ~runner:Process_runner.run ~git
+    github_repositories ~runner:Process_runner.run ~git ~warn:warning
       (List.map (fun (repo : Host_mount.repo) -> repo.source) repos)
+  in
+  (* One token covers one account. When the origins span several, the
+     installation's own account is asked for and only its repositories kept;
+     the rest are named rather than silently left out. *)
+  let owners =
+    List.sort_uniq String.compare
+      (List.map (fun r -> String.lowercase_ascii (List.hd (String.split_on_char '/' r))) repositories)
+  in
+  let* repositories =
+    match owners with
+    | [] | [ _ ] -> Ok repositories
+    | _ :: _ :: _ ->
+        let* account =
+          Credential_flow.installation_account ?reader app ~now:(Unix.gettimeofday ()) ()
+        in
+        let kept, others = Github_credential.within_account ~account repositories in
+        List.iter
+          (fun repository ->
+            warning
+              (Printf.sprintf
+                 "%s is not under %s, the account the GitHub App is installed on; the token does not reach it"
+                 repository account))
+          others;
+        Ok kept
   in
   Result.map_error (fun error -> Ade_error.Github_failed error)
     (Github_credential.scope app ~repositories)
@@ -64,7 +103,7 @@ let install_github ?reader ~paths ~smolvm ~name declaration =
   match Declaration.github_credential declaration with
   | None -> Ok ()
   | Some app ->
-      let* config = github_config ~paths declaration app in
+      let* config = github_config ?reader ~paths declaration app in
       (* Right after boot tmpfs is empty and this is the first generation; on
          a refresh of a running workbench it is the one after the active one.
          Only the number of the previous generation is used. *)
@@ -81,8 +120,10 @@ let install_github ?reader ~paths ~smolvm ~name declaration =
       (* What the refresher and ade status go by: the guest keeps only the
          generation number. *)
       Token_refresher.save ~paths name
-        { Token_refresher.expires_at = rotation.Credential_flow.generation.Credential.expires_at;
-          refreshed_at = now; last_error = None }
+        { Token_refresher.token =
+            Some { expires_at = rotation.Credential_flow.generation.Credential.expires_at;
+                   refreshed_at = now };
+          last_error = None }
 
 (* pass returns the whole entry, trailing newline included, and a key is one
    line; the guest reads the file verbatim, so the newline is dropped here. *)

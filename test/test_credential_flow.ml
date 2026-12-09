@@ -179,6 +179,27 @@ let a_given_reader_replaces_the_keys_source () =
   | Ok _ -> ()
   | Error e -> Alcotest.failf "rotate: %s" (Ade_error.to_string e)
 
+(* The account lookup is a GET: no body, and the JWT on stdin only, as for
+   the token exchange. *)
+let a_get_sends_no_body_and_keeps_the_bearer_off_argv () =
+  let seen = ref None in
+  let runner request =
+    seen := Some request;
+    Ok { Process_runner.status = 0; stdout = "{}\n200"; stderr = "" }
+  in
+  (match Http.get ~runner ~url:"https://api.github.com/app/installations/1" ~bearer:"SECRET-JWT" () with
+   | Ok (200, "{}") -> ()
+   | _ -> Alcotest.fail "unexpected response");
+  match !seen with
+  | None -> Alcotest.fail "curl not run"
+  | Some request ->
+      let argv = String.concat " " request.Process_runner.argv in
+      Alcotest.(check bool) "GET" true (contains argv "--request GET");
+      Alcotest.(check bool) "no body" false (contains argv "--data-binary");
+      Alcotest.(check bool) "bearer not in argv" false (contains argv "SECRET-JWT");
+      Alcotest.(check bool) "bearer on stdin" true
+        (contains (Option.value request.Process_runner.stdin ~default:"") "SECRET-JWT")
+
 let () =
   Alcotest.run "credential_flow"
     [ ( "rotation",
@@ -195,5 +216,6 @@ let () =
         [ Alcotest.test_case "unscoped refused early" `Quick
             an_unscoped_configuration_never_reaches_github;
           Alcotest.test_case "refused exchange" `Quick a_refused_exchange_installs_nothing;
-          Alcotest.test_case "transport" `Quick a_transport_failure_is_reported ] )
+          Alcotest.test_case "transport" `Quick a_transport_failure_is_reported;
+          Alcotest.test_case "get" `Quick a_get_sends_no_body_and_keeps_the_bearer_off_argv ] )
     ]

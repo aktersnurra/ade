@@ -5,9 +5,11 @@
 
 type t
 
-val acquire : State_paths.t -> Workbench_name.t -> (t, Ade_error.t) result
+val acquire : ?wait:float -> State_paths.t -> Workbench_name.t -> (t, Ade_error.t) result
+(** Refused when another operation holds the lock. A lock held by another
+    process is waited for, up to [wait] seconds (none by default). *)
 val release : t -> unit
 
 val with_lock :
-  State_paths.t -> Workbench_name.t -> (unit -> ('a, Ade_error.t) result) ->
+  ?wait:float -> State_paths.t -> Workbench_name.t -> (unit -> ('a, Ade_error.t) result) ->
   ('a, Ade_error.t) result

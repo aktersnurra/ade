@@ -62,8 +62,11 @@ let create_machine t declaration =
   let* () = Smolvm.create t.smolvm declaration ~mounts in
   Creation_manifest.save ~paths:t.paths manifest
 
+(* The token refresher holds the lock for the few seconds a rotation takes; a
+   command arriving then waits rather than being refused. Anything that holds
+   it for longer, such as provisioning, still refuses after the wait. *)
 let with_lock t declaration action =
-  Workbench_lock.with_lock t.paths (Declaration.name declaration) action
+  Workbench_lock.with_lock ~wait:30.0 t.paths (Declaration.name declaration) action
 
 let halt t name = Boot.stop ~services:t.services ~smolvm:t.smolvm ~paths:t.paths name
 
@@ -156,10 +159,16 @@ let ensure_running t declaration =
   let* state = observe_settled t name in
   match state with
   | Running ->
-      (* A running machine whose proxy died has no network at all, and one
-         whose refresher died loses GitHub within the hour. *)
+      (* A running machine whose proxy died has no network at all. One whose
+         refresher died still holds a token for up to an hour, so a refresher
+         that cannot start is reported, not a reason to refuse the command. *)
       let* () = t.services.ensure_proxy declaration in
-      let* () = t.services.ensure_refresher declaration in
+      (match t.services.ensure_refresher declaration with
+       | Ok () -> ()
+       | Error error ->
+           prerr_endline
+             ("ade: warning: " ^ Ade_error.to_string error
+             ^ "; the GitHub token will not be refreshed until the next ade start"));
       Ok Converged
   | Created | Stopped ->
       let* () = boot t declaration in

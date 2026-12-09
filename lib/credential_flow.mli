@@ -39,3 +39,15 @@ val rotate_github :
     refresh failed.
 
     [reader] resolves the App key; by default it is read from its source. *)
+
+val installation_account :
+  ?http:Github_credential.http_get ->
+  ?runner:Process_runner.t ->
+  ?reader:Secret.reader ->
+  Github_credential.app ->
+  now:float ->
+  unit ->
+  (string, Ade_error.t) result
+(** The account the App installation belongs to: sign an App JWT and ask
+    GitHub. [reader] resolves the App key; by default it is read from its
+    source. *)

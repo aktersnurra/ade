@@ -23,7 +23,7 @@ let conflict name =
         "another ADE operation is already running for " ^ Workbench_name.to_string name;
     }
 
-let acquire paths name =
+let try_acquire paths name =
   let path = State_paths.lock_file paths name in
   match State_paths.ensure_dir (Filename.dirname path) with
   | Error _ as error -> error
@@ -53,13 +53,28 @@ let acquire paths name =
                 Hashtbl.replace held path ();
                 Ok { path; fd }))
 
+(* Only another process's hold is waited out: one in this process is held by
+   the caller's own stack and would never be released while it waits. *)
+let acquire ?(wait = 0.) paths name =
+  let path = State_paths.lock_file paths name in
+  let deadline = Unix.gettimeofday () +. wait in
+  let rec attempt () =
+    match try_acquire paths name with
+    | Error (Ade_error.Operation_refused _)
+      when (not (Hashtbl.mem held path)) && Unix.gettimeofday () < deadline ->
+        Unix.sleepf 0.1;
+        attempt ()
+    | result -> result
+  in
+  attempt ()
+
 let release t =
   Hashtbl.remove held t.path;
   (* Closing drops the record lock. *)
   try Unix.close t.fd with Unix.Unix_error _ -> ()
 
-let with_lock paths name action =
-  match acquire paths name with
+let with_lock ?wait paths name action =
+  match acquire ?wait paths name with
   | Error _ as error -> error
   | Ok lock ->
       let result = try action () with exn -> release lock; raise exn in

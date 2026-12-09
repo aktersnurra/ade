@@ -42,10 +42,13 @@ type services = {
     contact GitHub. *)
 
 val github_repositories :
-  runner:Process_runner.t -> git:string -> string list -> (string list, Ade_error.t) result
-(** The [owner/name] of each repository's GitHub origin, sorted and without
-    duplicates. A repository whose origin is elsewhere, or that has none, adds
-    nothing. The GitHub App token is scoped to these at every start. *)
+  runner:Process_runner.t -> git:string -> warn:(string -> unit) -> string list ->
+  (string list, Ade_error.t) result
+(** The [owner/name] of each repository's GitHub origin, as git resolves it,
+    sorted and without duplicates. A repository with no origin adds nothing;
+    one whose origin is not on github.com, such as another forge or an SSH
+    host alias, adds nothing and is passed to [warn]. The GitHub App token is
+    scoped to these at every start. *)
 
 val install_github :
   ?reader:Secret.reader ->

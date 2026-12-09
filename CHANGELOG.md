@@ -12,13 +12,29 @@
   README suggested is no longer needed.
 - The proxy's background-process code moved to `Daemon`, shared with the
   refresher.
+- **Review fixes**: an exception during a refresh is recorded as a failure
+  instead of ending the refresher; a failure is saved under the lock against
+  the record as it stands, so it never hides a newer token, and is saved even
+  with no earlier record; removing `[credentials.github]` from a running
+  workbench is reported as an error rather than as endless "refreshed" lines.
+  On a running workbench, `start`, `attach` and `pull` warn when the
+  refresher cannot start instead of failing. Lifecycle commands wait up to 30
+  seconds for another process's workbench lock rather than refusing at once.
+- **GitHub origins**: remotes are read as git resolves them (`insteadOf`
+  applies) and recognised in more forms (ports, user names, trailing slashes,
+  `git://`, `http://`, scp-like without a user). An origin that is not on
+  github.com, such as an SSH host alias, gets a warning. Origins under several
+  owners no longer refuse the start: the installation's account is asked of
+  GitHub, its repositories kept and the others named in a warning.
 
 ## 2026-12-08
 
 - **mise for toolchains**: `provision/arch.sh` installs mise from `mise.run`,
   puts its shims on `PATH`, and trusts mise config under `/workspace` in the
   guest. Repositories declare toolchains in `mise.toml`. The shipped allowlists
-  add mise's installer and version hosts. The README's "Toolchains" section
+  add mise's installer and version hosts. A declaration of your own with a
+  proxied network must add `mise.run`, `mise.jdx.dev` and
+  `mise-versions.jdx.dev` to its hosts, or provisioning now fails. The README's "Toolchains" section
   explains why a host that uses mise should run in paranoid mode.
 - **`/nix` is no longer a reserved guest path**, so a declaration may mount
   there.

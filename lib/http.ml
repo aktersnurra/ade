@@ -1,7 +1,8 @@
 let github_headers =
   [ "Accept: application/vnd.github+json"; "X-GitHub-Api-Version: 2022-11-28" ]
 
-let post ?runner ?(curl = "/usr/bin/curl") ?(headers = github_headers) ?(timeout = 30) ~url ~bearer ~body () =
+let send ?runner ?(curl = "/usr/bin/curl") ?(headers = github_headers) ?(timeout = 30) ~meth ~url
+    ~bearer ?body () =
   let runner = match runner with Some r -> r | None -> Process_runner.run in
   (* The bearer token goes in via @- (stdin) rather than -H on the command
      line, so it never appears in argv where another local process could read
@@ -15,20 +16,19 @@ let post ?runner ?(curl = "/usr/bin/curl") ?(headers = github_headers) ?(timeout
       argv =
         [
           "--silent"; "--show-error";
-          "--request"; "POST";
+          "--request"; meth;
           "--max-time"; string_of_int timeout;
         ]
         @ List.concat_map (fun header -> [ "--header"; header ]) headers
-        @ [
-          "--header"; "@-";
-          (* The body is never secret (a token scope, or the host a
-             classifier is asked about), so argv is acceptable; stdin is
-             already carrying the bearer header. *)
-          "--header"; "Content-Type: application/json";
-          "--data-binary"; body;
-          "--write-out"; "\n%{http_code}";
-          url;
-        ];
+        @ [ "--header"; "@-" ]
+        @ (match body with
+           | None -> []
+           | Some body ->
+               (* The body is never secret (a token scope, or the host a
+                  classifier is asked about), so argv is acceptable; stdin is
+                  already carrying the bearer header. *)
+               [ "--header"; "Content-Type: application/json"; "--data-binary"; body ])
+        @ [ "--write-out"; "\n%{http_code}"; url ];
       env =
         [ ("PATH", try Sys.getenv "PATH" with Not_found -> "/usr/bin:/bin") ];
       stdin = Some ("Authorization: Bearer " ^ bearer);
@@ -56,3 +56,9 @@ let post ?runner ?(curl = "/usr/bin/curl") ?(headers = github_headers) ?(timeout
             match int_of_string_opt (String.trim code) with
             | Some code -> Ok (code, body)
             | None -> Error ("unreadable status code from curl: " ^ code))
+
+let post ?runner ?curl ?headers ?timeout ~url ~bearer ~body () =
+  send ?runner ?curl ?headers ?timeout ~meth:"POST" ~url ~bearer ~body ()
+
+let get ?runner ?curl ?headers ?timeout ~url ~bearer () =
+  send ?runner ?curl ?headers ?timeout ~meth:"GET" ~url ~bearer ()

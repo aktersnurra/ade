@@ -26,6 +26,7 @@ type error = Github_error.t =
   | Missing_private_key of string
   | Invalid_config of string
   | Exchange_failed of { status : int; body : string; requested : string list }
+  | Account_lookup_failed of { status : int; body : string }
   | Malformed_response of string
   | Signing_failed of string
   | Scope_exceeded of string
@@ -167,26 +168,58 @@ let load_config table =
   let* app = parse_app table in
   validate_app app
 
-(* git stores a GitHub remote in one of these forms, with or without .git. A
-   host that only starts with github.com is someone else's. *)
+(* A remote is a URL, [scheme://[user@]host[:port]/path], or scp-like,
+   [[user@]host:path]. Only the host decides whether it is GitHub: a host that
+   merely starts with github.com, or github.com elsewhere in the URL, is
+   someone else's. An SSH host alias names no host here, so it is not GitHub
+   either; the caller reports it. *)
 let repository_of_remote remote =
-  let path =
-    List.find_map
-      (fun prefix ->
-        if String.starts_with ~prefix remote then
-          Some (String.sub remote (String.length prefix)
-                  (String.length remote - String.length prefix))
-        else None)
-      [ "git@github.com:"; "ssh://git@github.com/"; "https://github.com/" ]
+  let after prefix text =
+    if String.starts_with ~prefix text then
+      Some (String.sub text (String.length prefix) (String.length text - String.length prefix))
+    else None
   in
-  Option.bind path (fun path ->
-      let path =
-        if String.ends_with ~suffix:".git" path then String.sub path 0 (String.length path - 4)
-        else path
+  let split_at text index =
+    (String.sub text 0 index, String.sub text (index + 1) (String.length text - index - 1))
+  in
+  let without_user authority =
+    match String.rindex_opt authority '@' with
+    | Some at -> snd (split_at authority at)
+    | None -> authority
+  in
+  let host_and_path =
+    match List.find_map (fun scheme -> after scheme remote)
+            [ "ssh://"; "git+ssh://"; "https://"; "http://"; "git://" ] with
+    | Some rest -> (
+        match String.index_opt rest '/' with
+        | None -> None
+        | Some slash ->
+            let authority, path = split_at rest slash in
+            let host_port = without_user authority in
+            let host =
+              match String.index_opt host_port ':' with
+              | Some colon -> fst (split_at host_port colon)
+              | None -> host_port
+            in
+            Some (host, path))
+    | None -> (
+        match String.index_opt remote ':' with
+        | Some colon ->
+            let user_host, path = split_at remote colon in
+            (* A slash before the colon makes it a local path. *)
+            if String.contains user_host '/' then None else Some (without_user user_host, path)
+        | None -> None)
+  in
+  match host_and_path with
+  | Some (host, path) when String.lowercase_ascii host = "github.com" -> (
+      let drop suffix text =
+        if String.ends_with ~suffix text then String.sub text 0 (String.length text - String.length suffix)
+        else text
       in
-      match String.split_on_char '/' path with
+      match String.split_on_char '/' (drop ".git" (drop "/" path)) with
       | [ owner; name ] when owner <> "" && name <> "" -> Some (owner ^ "/" ^ name)
       | _ -> None)
+  | Some _ | None -> None
 
 type http_post =
   url:string -> bearer:string -> body:string -> (int * string, string) result
@@ -257,6 +290,38 @@ let check_granted_scope config json =
 
 let private_key (app : app) = app.private_key
 
+let app (config : config) : app =
+  { app_id = config.app_id; installation_id = config.installation_id;
+    private_key = config.private_key; permissions = config.permissions }
+
+type http_get = url:string -> bearer:string -> (int * string, string) result
+
+let installation_url (app : app) =
+  "https://api.github.com/app/installations/" ^ app.installation_id
+
+let installation_account ~get app ~jwt =
+  match get ~url:(installation_url app) ~bearer:jwt with
+  | Error reason -> Error (Malformed_response reason)
+  | Ok (status, body) when status < 200 || status >= 300 ->
+      Error (Account_lookup_failed { status; body })
+  | Ok (_, body) -> (
+      match Yojson.Safe.from_string body with
+      | exception Yojson.Json_error reason -> Error (Malformed_response reason)
+      | json -> (
+          match json_member "login" (json_member "account" json) with
+          | `String login when login <> "" -> Ok login
+          | _ -> Error (Malformed_response "the installation names no account login")))
+
+(* GitHub logins are case-insensitive, and a remote may spell one either way. *)
+let within_account ~account repositories =
+  let account = String.lowercase_ascii account in
+  List.partition
+    (fun repository ->
+      match String.split_on_char '/' repository with
+      | owner :: _ -> String.lowercase_ascii owner = account
+      | [] -> false)
+    repositories
+
 let token_url config =
   "https://api.github.com/app/installations/" ^ config.installation_id
   ^ "/access_tokens"
@@ -264,11 +329,11 @@ let token_url config =
 (* GitHub requires iat/exp inside a ten-minute window and iss set to the App ID.
    The clock is backdated slightly because GitHub rejects a JWT whose iat is in
    the future relative to its own clock. *)
-let jwt_claims config ~now =
+let jwt_claims (app : app) ~now =
   Yojson.Safe.to_string
     (`Assoc [ "iat", `Int (int_of_float (now -. 60.0));
               "exp", `Int (int_of_float (now +. 540.0));
-              "iss", `String config.app_id ])
+              "iss", `String app.app_id ])
 
 (* JWT uses base64url without padding: '+' and '/' become '-' and '_', and the
    '=' padding is dropped. Standard base64 would be rejected. *)
@@ -296,17 +361,17 @@ let base64url raw =
 (* GitHub requires RS256. *)
 let jwt_header = {|{"alg":"RS256","typ":"JWT"}|}
 
-let signing_input config ~now =
-  base64url jwt_header ^ "." ^ base64url (jwt_claims config ~now)
+let signing_input app ~now =
+  base64url jwt_header ^ "." ^ base64url (jwt_claims app ~now)
 
 type signer = string -> (string, string) result
 
-let openssl_signer ~runner ~openssl ~reader config input =
+let openssl_signer ~runner ~openssl ~reader (app : app) input =
   (* OpenSSL reads its key from a private temporary file; the signing input
      travels on stdin. The temporary key is removed even if execution raises. *)
   let signature = ref None in
   let outcome =
-    try Secret.with_value ~reader config.private_key ~f:(fun key_bytes ->
+    try Secret.with_value ~reader app.private_key ~f:(fun key_bytes ->
         (* A client secret or a path stored where the key belongs would only
            get openssl's "could not find private key" about a temporary file.
            The reference is named, never the value. *)
@@ -317,7 +382,7 @@ let openssl_signer ~runner ~openssl ~reader config input =
             (Ade_error.Operation_refused
                { operation = "sign JWT";
                  reason =
-                   Secret.describe config.private_key
+                   Secret.describe app.private_key
                    ^ " does not hold a PEM private key; store the App's .pem file there" })
         else
         let key_file, channel = Filename.open_temp_file ~perms:0o600 "ade-jwt-" ".pem" in
@@ -358,8 +423,8 @@ let openssl_signer ~runner ~openssl ~reader config input =
   | Ok (), None -> Error "openssl produced no signature"
   | Error error, _ -> Error (Ade_error.to_string error)
 
-let sign_jwt ~signer config ~now =
-  let input = signing_input config ~now in
+let sign_jwt ~signer app ~now =
+  let input = signing_input app ~now in
   match signer input with
   | Error reason -> Error (Signing_failed reason)
   | Ok signature -> Ok (input ^ "." ^ base64url signature)

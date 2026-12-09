@@ -263,9 +263,14 @@ rather than claiming that everything stopped:
 4. With `[credentials.github]`, mint an installation token scoped to the
    GitHub repositories named by the `[[repo]]` entries' `origin` remotes and
    to the declared permissions, verify GitHub granted no more, and install it
-   into guest tmpfs. A repository whose origin is not on github.com gets no
-   GitHub access; with none at all, the start is refused rather than minting
-   a token for every repository the App is installed on.
+   into guest tmpfs. The origin is read as git resolves it, so
+   `url.*.insteadOf` applies. A repository whose origin is not on github.com,
+   including one behind an SSH host alias, gets no GitHub access and a
+   warning; with none at all, the start is refused rather than minting a token
+   for every repository the App is installed on. One token covers one
+   account: when the origins span several owners, ADE asks GitHub which
+   account the installation belongs to, keeps that account's repositories and
+   warns about the rest.
 
 5. With `[credentials.anthropic]`, install the API key into guest tmpfs.
 6. With `[credentials.github]`, start the token refresher.
@@ -287,7 +292,9 @@ installed on.
 
 `ade status NAME` shows when the token expires, the last refresh's error, if
 any, and a refresher that is not running; `ade start` on a running workbench
-starts it again. `ade refresh NAME` mints a token straight away too, but its
+starts it again, and only warns if it cannot. A refresh holds the workbench
+lock for the few seconds it takes; a command arriving then waits for it, up
+to 30 seconds, rather than being refused. `ade refresh NAME` mints a token straight away too, but its
 purpose is handing the host's new commits to the guest: the refresher never
 does that, so commits do not change under an agent mid-task.
 

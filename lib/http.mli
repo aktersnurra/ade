@@ -24,3 +24,14 @@ val post :
     process. A transport failure is an [Error]; an HTTP error status is a
     successful call returning that status, because the caller distinguishes
     them differently. *)
+
+val get :
+  ?runner:Process_runner.t ->
+  ?curl:string ->
+  ?headers:string list ->
+  ?timeout:int ->
+  url:string ->
+  bearer:string ->
+  unit ->
+  (int * string, string) result
+(** GET with a bearer token, as {!post} does it but without a body. *)

@@ -150,6 +150,11 @@ let setup () =
   let paths = State_paths.make ~root:(temp_root ()) () in
   (world, smolvm, paths)
 
+let contains haystack needle =
+  let hl = String.length haystack and nl = String.length needle in
+  let rec scan i = i + nl <= hl && (String.sub haystack i nl = needle || scan (i + 1)) in
+  nl = 0 || scan 0
+
 let name declaration = Declaration.name declaration
 
 let start ?(purpose = Boot.Work) world smolvm paths declaration =
@@ -194,14 +199,30 @@ let token_scope_follows_repo_origins () =
     Option.iter (fun url -> run [ "remote"; "add"; "origin"; url ]) origin;
     directory
   in
+  let shorthand = repo (Some "gh:owner/d") in
+  ignore
+    (Host_git.run ~runner:Process_runner.run ~git ~directory:shorthand
+       [ "config"; "url.https://github.com/.insteadOf"; "gh:" ]);
+  let elsewhere = repo (Some "git@gitlab.com:owner/c.git") in
+  let alias = repo (Some "git@github-work:owner/e.git") in
   let sources =
     [ repo (Some "https://github.com/owner/b"); repo (Some "git@github.com:owner/a.git");
-      repo None; repo (Some "git@gitlab.com:owner/c.git");
-      repo (Some "ssh://git@github.com/owner/a") ]
+      repo None; elsewhere; alias; shorthand; repo (Some "ssh://git@github.com/owner/a") ]
   in
-  match Boot.github_repositories ~runner:Process_runner.run ~git sources with
+  let warnings = ref [] in
+  let warn message = warnings := message :: !warnings in
+  match Boot.github_repositories ~runner:Process_runner.run ~git ~warn sources with
   | Error error -> Alcotest.fail (Ade_error.to_string error)
-  | Ok names -> Alcotest.(check (list string)) "github origins" [ "owner/a"; "owner/b" ] names
+  | Ok names ->
+      Alcotest.(check (list string)) "github origins" [ "owner/a"; "owner/b"; "owner/d" ] names;
+      (* A repository with no origin needs no GitHub; one whose origin cannot
+         be read as GitHub is named, since it may have been meant to. *)
+      Alcotest.(check int) "warned twice" 2 (List.length !warnings);
+      List.iter
+        (fun directory ->
+          Alcotest.(check bool) directory true
+            (List.exists (fun w -> contains w directory) !warnings))
+        [ elsewhere; alias ]
 
 (* A maintenance window boots an untrusted guest: no identity, no credentials. *)
 let maintenance_start_is_unarmed () =
