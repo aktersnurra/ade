@@ -243,7 +243,8 @@ let lifecycle_pull world declaration =
           runner world Honest request) in
   let services = { Boot.start_agent = (fun ~name:_ ~mode:_ -> Alcotest.fail "unexpected agent");
       stop_agent = (fun _ -> Ok ()); install_credentials = (fun ~smolvm:_ ~name:_ _ -> Ok ());
-      sync_repos = (fun ~smolvm:_ _ -> Ok ()); start_proxy = (fun _ -> Ok None); ensure_proxy = (fun _ -> Ok ()); stop_proxy = (fun _ -> Ok ()) } in
+      sync_repos = (fun ~smolvm:_ _ -> Ok ()); start_proxy = (fun _ -> Ok None); ensure_proxy = (fun _ -> Ok ()); stop_proxy = (fun _ -> Ok ());
+      ensure_refresher = (fun _ -> Ok ()); stop_refresher = (fun _ -> Ok ()) } in
   let lifecycle = Lifecycle.make ~services ~smolvm ~paths:world.paths in
   (match Lifecycle.pull lifecycle declaration ~repo:None with
    | Ok _ -> () | Error error -> Alcotest.fail (Ade_error.to_string error));

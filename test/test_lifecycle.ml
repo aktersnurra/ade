@@ -15,6 +15,8 @@ let services =
     start_proxy = (fun _ -> Ok None);
     ensure_proxy = (fun _ -> Ok ());
     stop_proxy = (fun _ -> Ok ());
+    ensure_refresher = (fun _ -> Ok ());
+    stop_refresher = (fun _ -> Ok ());
   }
 
 (* A scripted fake runtime: it holds a machine state that create/start/stop
@@ -122,6 +124,22 @@ let creating_an_existing_machine_converges () =
 let starting_a_running_machine_converges () =
   let _, lifecycle = setup "running" in
   check_outcome "start" Lifecycle.Converged (Lifecycle.start lifecycle (declaration ()))
+
+(* A refresher that died, or a workbench started by an older ADE, gets one
+   back at the next start, as a proxy that died does. *)
+let starting_a_running_machine_restores_its_daemons () =
+  let ensured = ref [] in
+  let services =
+    { services with
+      Boot.ensure_proxy = (fun _ -> ensured := "proxy" :: !ensured; Ok ());
+      ensure_refresher = (fun _ -> ensured := "refresher" :: !ensured; Ok ()) }
+  in
+  let fake = { state = "running"; calls = []; last_argv = []; stdins = []; exec_status = 0; stop_status = 0 } in
+  let smolvm = Smolvm.make ~executable:"/usr/bin/true" ~runner:(runner fake) in
+  let paths = State_paths.make ~root:(temp_root ()) () in
+  let lifecycle = Lifecycle.make ~services ~smolvm ~paths in
+  check_outcome "start" Lifecycle.Converged (Lifecycle.start lifecycle (declaration ()));
+  Alcotest.(check (list string)) "ensured" [ "proxy"; "refresher" ] (List.rev !ensured)
 
 let starting_a_stopped_machine_starts_it () =
   let fake, lifecycle = setup "stopped" in
@@ -623,6 +641,7 @@ let () =
       ( "start and stop",
         [ Alcotest.test_case "unsettled" `Quick unsettled_machines_do_not_converge;
           Alcotest.test_case "running" `Quick starting_a_running_machine_converges;
+          Alcotest.test_case "restores daemons" `Quick starting_a_running_machine_restores_its_daemons;
           Alcotest.test_case "stopped" `Quick starting_a_stopped_machine_starts_it;
           Alcotest.test_case "stop stopped" `Quick stopping_a_stopped_machine_converges;
           Alcotest.test_case "stop running" `Quick stopping_a_running_machine_stops_it;

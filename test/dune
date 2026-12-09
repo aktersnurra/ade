@@ -101,3 +101,8 @@
  (name test_repo_sync)
  (modules test_repo_sync)
  (libraries ade alcotest unix))
+
+(test
+ (name test_token_refresher)
+ (modules test_token_refresher)
+ (libraries ade alcotest unix hegel))

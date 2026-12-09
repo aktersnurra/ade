@@ -33,6 +33,10 @@ type services = {
   ensure_proxy : Declaration.t -> (unit, Ade_error.t) result;
       (** Restart a proxy that died under a running machine. *)
   stop_proxy : Workbench_name.t -> (unit, Ade_error.t) result;
+  ensure_refresher : Declaration.t -> (unit, Ade_error.t) result;
+      (** Run the token refresher if it does not run; nothing without
+          [[credentials.github]] ({!Token_refresher}). *)
+  stop_refresher : Workbench_name.t -> (unit, Ade_error.t) result;
 }
 (** The host-side effects, injectable so tests never start a real agent or
     contact GitHub. *)
@@ -42,6 +46,18 @@ val github_repositories :
 (** The [owner/name] of each repository's GitHub origin, sorted and without
     duplicates. A repository whose origin is elsewhere, or that has none, adds
     nothing. The GitHub App token is scoped to these at every start. *)
+
+val install_github :
+  ?reader:Secret.reader ->
+  paths:State_paths.t ->
+  smolvm:Smolvm.t ->
+  name:Workbench_name.t ->
+  Declaration.t ->
+  (unit, Ade_error.t) result
+(** Mint the next GitHub token, scoped to the [[repo]] origins, install it in
+    the running guest and record its expiry ({!Token_refresher.record}).
+    Nothing without [[credentials.github]]. [reader] resolves the App key; by
+    default it is read from its source. *)
 
 val default_services : paths:State_paths.t -> services
 (** Real ssh-agent, a GitHub App token when the declaration has a
@@ -64,7 +80,7 @@ val stop :
   paths:State_paths.t ->
   Workbench_name.t ->
   (unit, Ade_error.t) result
-(** Stop the running machine, then its agent and proxy. *)
+(** Stop the running machine, then its agent, proxy and token refresher. *)
 
 val release_agent :
   services:services -> paths:State_paths.t -> Workbench_name.t -> (unit, Ade_error.t) result
@@ -73,4 +89,5 @@ val release_agent :
 
 val release :
   services:services -> paths:State_paths.t -> Workbench_name.t -> (unit, Ade_error.t) result
-(** {!release_agent}, and stop the workbench's proxy if one runs. *)
+(** {!release_agent}, and stop the workbench's proxy and token refresher if
+    they run. *)

@@ -156,8 +156,10 @@ let ensure_running t declaration =
   let* state = observe_settled t name in
   match state with
   | Running ->
-      (* A running machine whose proxy died has no network at all. *)
+      (* A running machine whose proxy died has no network at all, and one
+         whose refresher died loses GitHub within the hour. *)
       let* () = t.services.ensure_proxy declaration in
+      let* () = t.services.ensure_refresher declaration in
       Ok Converged
   | Created | Stopped ->
       let* () = boot t declaration in

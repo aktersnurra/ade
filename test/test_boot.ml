@@ -10,6 +10,8 @@ type world = {
   mutable fail_credentials : bool;
   mutable agent_mode : Ssh_agent.mode option;
   mutable agent_identity : string option;
+  mutable fail_refresher : bool;
+  mutable refresher_stops : int;
 }
 
 let fresh () =
@@ -20,6 +22,8 @@ let fresh () =
     fail_credentials = false;
     agent_mode = None;
     agent_identity = None;
+    fail_refresher = false;
+    refresher_stops = 0;
   }
 
 let note world entry = world.log <- entry :: world.log
@@ -84,6 +88,17 @@ let services world =
         | _ -> Ok None);
     ensure_proxy = (fun _ -> Ok ());
     stop_proxy = (fun _ -> Ok ());
+    (* Like the proxy, only a declaration with a GitHub App runs one. *)
+    ensure_refresher =
+      (fun declaration ->
+        match Declaration.github_credential declaration with
+        | None -> Ok ()
+        | Some _ ->
+            note world "refresher";
+            if world.fail_refresher then
+              Error (Ade_error.Operation_refused { operation = "start refresher"; reason = "boom" })
+            else Ok ());
+    stop_refresher = (fun _ -> world.refresher_stops <- world.refresher_stops + 1; Ok ());
   }
 
 let temp_root () =
@@ -119,6 +134,11 @@ workspace_gib = 16
 
 let with_agent () = declaration_with ~ssh:"[ssh]\nmode = \"dedicated_agent\"\nkey_ref = \"pass:ade/work-ssh\"" ()
 let without_agent () = declaration_with ~ssh:"[ssh]\nmode = \"disabled\"" ()
+let with_github () =
+  declaration_with
+    ~ssh:"[ssh]\nmode = \"disabled\"\n\n[credentials.github]\napp_id = \"1\"\n\
+          installation_id = \"2\"\nprivate_key_path = \"file:/unused\"\n\
+          permissions = { contents = \"read\" }" ()
 let proxied () =
   declaration_with
     ~network:"posture = \"proxied\"\nhosts = [\"github.com\"]\nproxy = \"127.0.0.1:3128\""
@@ -220,6 +240,36 @@ let failed_credentials_stop_machine_and_agent () =
     (events world);
   Alcotest.(check bool) "forgotten" false (record_exists paths declaration)
 
+(* The refresher keeps the token valid from the first one on, so it starts
+   once that token is in the guest. *)
+let github_start_runs_the_refresher_last () =
+  let world, smolvm, paths = setup () in
+  expect_ok "start" (start world smolvm paths (with_github ()));
+  Alcotest.check log "order" [ "machine start"; "repos"; "credentials"; "refresher" ]
+    (events world)
+
+(* A workbench whose token would lapse within the hour is not what was asked
+   for either. *)
+let failed_refresher_stops_the_machine () =
+  let world, smolvm, paths = setup () in
+  world.fail_refresher <- true;
+  expect_error "start" (start world smolvm paths (with_github ()));
+  Alcotest.check log "undone"
+    [ "machine start"; "repos"; "credentials"; "refresher"; "machine stop" ] (events world)
+
+let maintenance_runs_no_refresher () =
+  let world, smolvm, paths = setup () in
+  expect_ok "start" (start ~purpose:Boot.Maintenance world smolvm paths (with_github ()));
+  Alcotest.check log "order" [ "machine start" ] (events world)
+
+let stop_stops_the_refresher () =
+  let world, smolvm, paths = setup () in
+  let declaration = with_github () in
+  expect_ok "start" (start world smolvm paths declaration);
+  world.refresher_stops <- 0;
+  expect_ok "stop" (Boot.stop ~services:(services world) ~smolvm ~paths (name declaration));
+  Alcotest.(check int) "stopped" 1 world.refresher_stops
+
 (* A record left by a process that died is stopped, never reused. *)
 let leftover_agent_is_stopped_first () =
   let world, smolvm, paths = setup () in
@@ -318,7 +368,9 @@ let failure_paths_preserve_recovery_evidence () =
         sync_repos = (fun ~smolvm:_ _ -> Ok ());
         start_proxy = (fun _ -> Ok None);
         ensure_proxy = (fun _ -> Ok ());
-        stop_proxy = (fun _ -> Ok ()) } in
+        stop_proxy = (fun _ -> Ok ());
+        ensure_refresher = (fun _ -> Ok ());
+        stop_refresher = (fun _ -> Ok ()) } in
       let smolvm = Smolvm.make ~executable:"fake" ~runner:(fun request ->
           match request.Process_runner.argv with
           | "machine" :: "start" :: _ ->
@@ -350,12 +402,17 @@ let () =
           Alcotest.test_case "leftover agent" `Quick leftover_agent_is_stopped_first;
           Alcotest.test_case "dead agent" `Quick dead_agent_is_not_signalled;
           Alcotest.test_case "proxied" `Quick proxied_start_runs_the_proxy_first;
-          Alcotest.test_case "not proxied" `Quick unproxied_start_writes_no_proxy_config ] );
+          Alcotest.test_case "not proxied" `Quick unproxied_start_writes_no_proxy_config;
+          Alcotest.test_case "refresher" `Quick github_start_runs_the_refresher_last;
+          Alcotest.test_case "maintenance refresher" `Quick maintenance_runs_no_refresher ] );
       ( "rollback",
         [ Alcotest.test_case "ownership property" `Quick failure_paths_preserve_recovery_evidence;
           Alcotest.test_case "release keeps record" `Quick failed_agent_release_keeps_recovery_record;
           Alcotest.test_case "rollback failures" `Quick failed_rollback_reports_both_causes;
           Alcotest.test_case "boot fails" `Quick failed_boot_stops_the_agent;
-          Alcotest.test_case "credentials fail" `Quick failed_credentials_stop_machine_and_agent ] );
-      ( "stop", [ Alcotest.test_case "order" `Quick stop_halts_machine_then_agent ] );
+          Alcotest.test_case "credentials fail" `Quick failed_credentials_stop_machine_and_agent;
+          Alcotest.test_case "refresher fails" `Quick failed_refresher_stops_the_machine ] );
+      ( "stop",
+        [ Alcotest.test_case "order" `Quick stop_halts_machine_then_agent;
+          Alcotest.test_case "refresher" `Quick stop_stops_the_refresher ] );
     ]

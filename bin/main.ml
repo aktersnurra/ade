@@ -94,9 +94,22 @@ let status_command =
           (fun status ->
             Printf.printf "%s\t%s\n" status.Lifecycle.name
               (render_state status.Lifecycle.state);
-            match Lifecycle.describe_drift status.Lifecycle.drift with
-            | Some reason -> Printf.printf "drift\t%s\n" reason
-            | None -> ())
+            (match Lifecycle.describe_drift status.Lifecycle.drift with
+             | Some reason -> Printf.printf "drift\t%s\n" reason
+             | None -> ());
+            match status.Lifecycle.state, Declaration.github_credential declaration with
+            | Smolvm.Running, Some _ ->
+                let paths = State_paths.make () in
+                let name = Declaration.name declaration in
+                let line =
+                  match Token_refresher.load ~paths name with
+                  | Error error -> Ade_error.to_string error
+                  | Ok recorded ->
+                      Token_refresher.describe ~now:(Unix.gettimeofday ()) ~clock:Token_refresher.clock
+                        ~running:(Token_refresher.running ~paths name) recorded
+                in
+                Printf.printf "github\t%s\n" line
+            | _ -> ())
           (Lifecycle.status lifecycle declaration))
   in
   Cmd.v (Cmd.info "status" ~doc:"Show a workbench's observed state") 
@@ -379,6 +392,33 @@ let net_command =
     (Cmd.info "net" ~doc:"Egress for proxied workbenches: blocked requests and approvals")
     [ pending; allow; revoke; log; serve ]
 
+(* Internal: ade start runs it, and nothing else should. *)
+let credentials_command =
+  let open Cmdliner in
+  let serve =
+    let path = Arg.(required & pos 0 (some file) None & info [] ~docv:"DECLARATION") in
+    let run path =
+      let paths = State_paths.make () in
+      let smolvm = Smolvm.make ~executable:(smolvm_executable ()) ~runner:Process_runner.run in
+      match
+        Token_refresher.serve ~paths ~declaration_path:path
+          ~machine:(fun name () -> Smolvm.state smolvm name)
+          ~rotate:(fun ~reader declaration ->
+            Boot.install_github ~reader ~paths ~smolvm ~name:(Declaration.name declaration)
+              declaration)
+      with
+      | Ok () -> 0
+      | Error error -> exit_of_error error
+    in
+    Cmd.v
+      (Cmd.info "serve"
+         ~doc:"Keep a running workbench's GitHub token valid. ade start runs this itself.")
+      Term.(const run $ path)
+  in
+  Cmd.group (Cmd.info "credentials" ~docs:"INTERNAL COMMANDS"
+               ~doc:"The token refresher ade start runs beside a workbench")
+    [ serve ]
+
 let commands =
   [
     doctor_command;
@@ -394,6 +434,7 @@ let commands =
     provision_command;
     pull_command;
     net_command;
+    credentials_command;
     rm_command;
   ]
 

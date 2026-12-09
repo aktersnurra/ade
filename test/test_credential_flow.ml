@@ -159,12 +159,33 @@ let generations_advance_across_rotations () =
       Alcotest.(check int) "next generation" 5
         rotation.Credential_flow.generation.Credential.number
 
+(* The refresher reads the key once and signs from memory afterwards: with its
+   own reader, the key's source is never read again, even once it is gone. *)
+let a_given_reader_replaces_the_keys_source () =
+  let path = key_path () in
+  let config =
+    Result.get_ok (Github_credential.validate {
+      Github_credential.app_id = "123456"; installation_id = "78901234";
+      private_key = Secret.file ~path; repositories = [ "owner/repo" ];
+      permissions = [ ("contents", "write") ] })
+  in
+  Sys.remove path;
+  let _, run, smolvm = setup () in
+  let reader _ = Ok key_material in
+  match
+    Credential_flow.rotate_github ~http:(ok_http token_body) ~runner:run ~reader ~smolvm
+      ~name:(name_exn "work") ~config ~now ~previous:None ()
+  with
+  | Ok _ -> ()
+  | Error e -> Alcotest.failf "rotate: %s" (Ade_error.to_string e)
+
 let () =
   Alcotest.run "credential_flow"
     [ ( "rotation",
         [ Alcotest.test_case "all steps" `Quick a_full_rotation_completes_every_step;
           Alcotest.test_case "expiry" `Quick the_generation_records_the_minted_expiry;
-          Alcotest.test_case "generations" `Quick generations_advance_across_rotations ] );
+          Alcotest.test_case "generations" `Quick generations_advance_across_rotations;
+          Alcotest.test_case "reader" `Quick a_given_reader_replaces_the_keys_source ] );
       ( "secrecy",
         [ Alcotest.test_case "not in argv or env" `Quick
             no_secret_reaches_argv_or_the_environment;

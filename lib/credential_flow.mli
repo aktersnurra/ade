@@ -20,6 +20,7 @@ type rotation = {
 val rotate_github :
   ?http:Github_credential.http_post ->
   ?runner:Process_runner.t ->
+  ?reader:Secret.reader ->
   smolvm:Smolvm.t ->
   name:Workbench_name.t ->
   config:Github_credential.config ->
@@ -35,4 +36,6 @@ val rotate_github :
 
     A failure at any step leaves the previous generation active. A workbench
     with a working credential must never be left without one because a
-    refresh failed. *)
+    refresh failed.
+
+    [reader] resolves the App key; by default it is read from its source. *)

@@ -12,6 +12,8 @@ type services = {
   start_proxy : Declaration.t -> (Egress_guard.binding option, Ade_error.t) result;
   ensure_proxy : Declaration.t -> (unit, Ade_error.t) result;
   stop_proxy : Workbench_name.t -> (unit, Ade_error.t) result;
+  ensure_refresher : Declaration.t -> (unit, Ade_error.t) result;
+  stop_refresher : Workbench_name.t -> (unit, Ade_error.t) result;
 }
 
 let ( let* ) = Result.bind
@@ -58,7 +60,7 @@ let github_config ~paths declaration app =
   Result.map_error (fun error -> Ade_error.Github_failed error)
     (Github_credential.scope app ~repositories)
 
-let install_github ~paths ~smolvm ~name declaration =
+let install_github ?reader ~paths ~smolvm ~name declaration =
   match Declaration.github_credential declaration with
   | None -> Ok ()
   | Some app ->
@@ -74,11 +76,13 @@ let install_github ~paths ~smolvm ~name declaration =
               installed_at = 0.0 })
           active
       in
-      let* _ =
-        Credential_flow.rotate_github ~smolvm ~name ~config ~now:(Unix.gettimeofday ())
-          ~previous ()
-      in
-      Ok ()
+      let now = Unix.gettimeofday () in
+      let* rotation = Credential_flow.rotate_github ?reader ~smolvm ~name ~config ~now ~previous () in
+      (* What the refresher and ade status go by: the guest keeps only the
+         generation number. *)
+      Token_refresher.save ~paths name
+        { Token_refresher.expires_at = rotation.Credential_flow.generation.Credential.expires_at;
+          refreshed_at = now; last_error = None }
 
 (* pass returns the whole entry, trailing newline included, and a key is one
    line; the guest reads the file verbatim, so the newline is dropped here. *)
@@ -122,6 +126,8 @@ let default_services ~paths =
     start_proxy = (fun declaration -> Net.start ~paths declaration);
     ensure_proxy = (fun declaration -> Net.ensure ~paths declaration);
     stop_proxy = (fun name -> Net.stop ~paths name);
+    ensure_refresher = (fun declaration -> Token_refresher.ensure ~paths declaration);
+    stop_refresher = (fun name -> Token_refresher.stop ~paths name);
   }
 
 (* The record is three lines: socket, pid, and whether an identity is loaded.
@@ -189,8 +195,10 @@ let start_agent ~services ~paths ~name ~purpose declaration =
 let release ~services ~paths name =
   let agent = release_agent ~services ~paths name in
   let proxy = services.stop_proxy name in
+  let refresher = services.stop_refresher name in
   let* () = agent in
-  proxy
+  let* () = proxy in
+  refresher
 
 let start ~services ~smolvm ~paths ~purpose declaration =
   let name = Declaration.name declaration in
@@ -228,7 +236,10 @@ let start ~services ~smolvm ~paths ~purpose declaration =
             | Maintenance -> Ok ()
             | Work ->
                 let* () = services.sync_repos ~smolvm declaration in
-                services.install_credentials ~smolvm ~name declaration
+                let* () = services.install_credentials ~smolvm ~name declaration in
+                (* It reads the App key now, while the read that minted the
+                   first token has left gpg-agent unlocked. *)
+                services.ensure_refresher declaration
           in
           match configured with
           | Ok () -> Ok ()

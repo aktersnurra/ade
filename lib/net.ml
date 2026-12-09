@@ -130,47 +130,12 @@ let log ~paths declaration =
   let* _ = require_proxied "net log" declaration in
   Ok (events ~paths declaration)
 
-(* The proxy holds a lock on its pid file for as long as it runs. A pid is only
-   ever signalled while that lock is held, so a stale file whose pid now
-   belongs to some other process is never acted on. *)
-let running_pid ~paths name =
-  let path = State_paths.proxy_pid_file paths name in
-  match Unix.openfile path [ Unix.O_RDWR; Unix.O_CLOEXEC ] 0o600 with
-  | exception Unix.Unix_error _ -> None
-  | fd ->
-      Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-          match Unix.lockf fd Unix.F_TEST 0 with
-          | () -> None
-          | exception Unix.Unix_error ((Unix.EAGAIN | Unix.EACCES), _, _) ->
-              Option.bind
-                (In_channel.with_open_bin path In_channel.input_line)
-                (fun line -> int_of_string_opt (String.trim line))
-          | exception Unix.Unix_error _ -> None)
-
-let wait_until ~seconds condition =
-  let deadline = Unix.gettimeofday () +. seconds in
-  let rec loop () =
-    if condition () then true
-    else if Unix.gettimeofday () > deadline then false
-    else (
-      Unix.sleepf 0.05;
-      loop ())
-  in
-  loop ()
+let pid_file paths name = State_paths.proxy_pid_file paths name
+let running_pid ~paths name = Daemon.running_pid ~pid_file:(pid_file paths name)
 
 let stop ~paths name =
   (try Sys.remove (State_paths.mediated_file paths name) with Sys_error _ -> ());
-  let* () =
-    match running_pid ~paths name with
-    | None -> Ok ()
-    | Some pid ->
-        (try Unix.kill pid Sys.sigterm with Unix.Unix_error _ -> ());
-        if wait_until ~seconds:3.0 (fun () -> running_pid ~paths name = None) then Ok ()
-        else (
-          (try Unix.kill pid Sys.sigkill with Unix.Unix_error _ -> ());
-          if wait_until ~seconds:2.0 (fun () -> running_pid ~paths name = None) then Ok ()
-          else Error (refused "stop proxy" (Printf.sprintf "the proxy (pid %d) did not exit" pid)))
-  in
+  let* () = Daemon.stop ~pid_file:(pid_file paths name) ~operation:"stop proxy" ~what:"the proxy" in
   (* The guard file holds the interceptor token, and nothing reads it once the
      proxy is gone, so it does not outlive the run. A failed deletion is an
      error: the next boot must get a fresh capability, never reuse this one. *)
@@ -178,54 +143,19 @@ let stop ~paths name =
   | Unix.Unix_error (Unix.ENOENT, _, _) -> Ok ()
   | Unix.Unix_error (error, _, _) -> Error (refused "stop proxy" (Unix.error_message error))
 
-let tail path =
-  match In_channel.with_open_bin path In_channel.input_all with
-  | exception Sys_error _ -> ""
-  | text ->
-      let lines = List.filter (( <> ) "") (String.split_on_char '\n' (String.trim text)) in
-      Egress.sanitize (Option.value (List.nth_opt (List.rev lines) 0) ~default:"")
-
-(* The proxy is ADE itself, re-executed as [ade net serve DECLARATION] in its
-   own session, so it outlives the command that started it and stops only when
-   the workbench does. It is told the declaration's path rather than its name,
-   so it reads exactly the file this command read. *)
+(* The proxy is ADE itself, re-executed as [ade net serve DECLARATION], so it
+   stops only when the workbench does. It is told the declaration's path
+   rather than its name, so it reads exactly the file this command read. *)
 let launch ~paths declaration =
   match proxy_of declaration with
   | None -> Ok ()
   | Some _ ->
       let name = Declaration.name declaration in
       let* () = State_paths.ensure_dir (State_paths.net_dir paths name) in
-      let output = State_paths.proxy_output_file paths name in
-      let executable = Sys.executable_name in
-      let argv = [| executable; "net"; "serve"; Declaration.path declaration |] in
-      let out = Unix.openfile output [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC; Unix.O_CLOEXEC ] 0o600 in
-      let null = Unix.openfile "/dev/null" [ Unix.O_RDONLY; Unix.O_CLOEXEC ] 0 in
-      let child =
-        match Unix.fork () with
-        | 0 -> (
-            try
-              ignore (Unix.setsid ());
-              Unix.dup2 ~cloexec:false null Unix.stdin;
-              Unix.dup2 ~cloexec:false out Unix.stdout;
-              Unix.dup2 ~cloexec:false out Unix.stderr;
-              Unix.execv executable argv
-            with _ -> Unix._exit 127)
-        | pid -> pid
-      in
-      Unix.close out;
-      Unix.close null;
-      let exited () =
-        match Unix.waitpid [ Unix.WNOHANG ] child with
-        | 0, _ -> false
-        | _ -> true
-        | exception Unix.Unix_error _ -> true
-      in
-      let ready = wait_until ~seconds:5.0 (fun () -> running_pid ~paths name <> None || exited ()) in
-      if ready && running_pid ~paths name <> None then Ok ()
-      else (
-        (try Unix.kill child Sys.sigkill with Unix.Unix_error _ -> ());
-        let reason = match tail output with "" -> "it did not start" | line -> line in
-        Error (refused "start proxy" reason))
+      Daemon.launch ~ready_within:5.0 ~pid_file:(pid_file paths name)
+        ~output:(State_paths.proxy_output_file paths name)
+        ~args:[ "net"; "serve"; Declaration.path declaration ]
+        ~operation:"start proxy"
 
 let start ~paths declaration =
   let name = Declaration.name declaration in
@@ -423,12 +353,9 @@ let serve ~paths ~declaration_path =
   let* binding, guard_socket = Result.map_error (refused "net serve")
       (Egress_guard.listen ?binding:previous ~proxy ()) in
   let* () = Result.map_error (refused "net serve") (Egress_guard.save guard_path binding) in
-  let pid_path = State_paths.proxy_pid_file paths name in
-  let pid_fd = Unix.openfile pid_path [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC ] 0o600 in
-  match Unix.lockf pid_fd Unix.F_TLOCK 0 with
-  | exception Unix.Unix_error _ -> Error (refused "net serve" "a proxy is already running")
-  | () ->
-      Unix.ftruncate pid_fd 0;
+  match Daemon.hold ~pid_file:(pid_file paths name) with
+  | None -> Error (refused "net serve" "a proxy is already running")
+  | Some pid_fd ->
       let record = recorder ~paths name in
       (* The declaration is re-read for every request, so editing its hosts
          applies to the running workbench; a broken edit keeps the last good
@@ -458,8 +385,7 @@ let serve ~paths ~declaration_path =
       Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
       ignore (Thread.create (Egress_guard.serve binding) guard_socket);
       (* Publish readiness only after both listeners and the binding exist. *)
-      let pid = Printf.sprintf "%d\n" (Unix.getpid ()) in
-      ignore (Unix.write_substring pid_fd pid 0 (String.length pid));
+      Daemon.ready pid_fd;
       Egress_proxy.serve config socket
 
 let proxy_url declaration =

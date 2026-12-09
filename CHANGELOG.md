@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-09
+
+- **The GitHub token refreshes itself**: `ade start` runs `ade credentials
+  serve` beside a workbench with `[credentials.github]`, and `stop`, `restart`
+  and `rm` end it. It reads the App key once, then mints the next token when
+  less than 15 minutes of the current one remain, checking every minute
+  against the expiry every rotation now records. `ade status` shows the
+  expiry, the last refresh's error, and a refresher that is not running;
+  `ade start` on a running workbench starts a missing one. The cron entry the
+  README suggested is no longer needed.
+- The proxy's background-process code moved to `Daemon`, shared with the
+  refresher.
+
 ## 2026-12-08
 
 - **mise for toolchains**: `provision/arch.sh` installs mise from `mise.run`,

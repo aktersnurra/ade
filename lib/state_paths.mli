@@ -33,6 +33,15 @@ val created_file : t -> Workbench_name.t -> string
 (** What the machine was created with, for drift reports. *)
 
 val credentials_dir : t -> Workbench_name.t -> string
+
+val github_token_file : t -> Workbench_name.t -> string
+(** When the active GitHub token expires and how its last refresh went. It
+    holds no token. *)
+
+val refresher_pid_file : t -> Workbench_name.t -> string
+(** Held locked by the running token refresher. *)
+
+val refresher_output_file : t -> Workbench_name.t -> string
 val workbench_dir : t -> Workbench_name.t -> string
 (** Everything ADE keeps for one workbench; removed with the workbench. *)
 

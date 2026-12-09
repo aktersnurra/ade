@@ -12,8 +12,9 @@ let ( let* ) = Result.bind
 
 let github_error error = Ade_error.Github_failed error
 
-let rotate_github ?http ?runner ~smolvm ~name ~config ~now ~previous () =
+let rotate_github ?http ?runner ?reader ~smolvm ~name ~config ~now ~previous () =
   let runner = match runner with Some r -> r | None -> Process_runner.run in
+  let reader = match reader with Some r -> r | None -> Secret.default_reader ~runner in
   let http =
     match http with
     | Some http -> http
@@ -21,7 +22,7 @@ let rotate_github ?http ?runner ~smolvm ~name ~config ~now ~previous () =
   in
   let signer =
     Github_credential.openssl_signer ~runner ~openssl:"/usr/bin/openssl"
-      ~reader:(Secret.default_reader ~runner) config
+      ~reader config
   in
   let* jwt =
     Result.map_error github_error (Github_credential.sign_jwt ~signer config ~now)

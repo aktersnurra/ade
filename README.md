@@ -268,22 +268,28 @@ rather than claiming that everything stopped:
    a token for every repository the App is installed on.
 
 5. With `[credentials.anthropic]`, install the API key into guest tmpfs.
+6. With `[credentials.github]`, start the token refresher.
 
-`ade stop` stops the VM, then its agent and proxy. Booting, stopping and failed
+`ade stop` stops the VM, then its agent, proxy and token refresher. Booting, stopping and failed
 runtime observations remain explicit: lifecycle commands refuse them instead of
 reporting false convergence.
 
-GitHub tokens last an hour and are minted at start. `ade refresh NAME` mints
-the next one into a running workbench without disturbing the agents, and is a
-no-op for a stopped one, so it is safe to run from cron or a launchd agent
-every half hour:
+GitHub tokens last an hour. Beside a workbench with `[credentials.github]`,
+`ade start` runs a token refresher: ADE in the background, like the proxy, until
+the workbench stops. It reads the App key once, when it starts, right after the
+first token was minted, so a `pass:` key needs no second unlock; it keeps the key
+in memory and never reads its source again. Every minute it checks the
+recorded expiry and mints the next token once less than a quarter hour is
+left, so a laptop that slept catches up within a minute of waking. It is a
+process of its own, not the proxy, because the proxy parses the guest's traffic
+and must not hold a key that can mint tokens for every repository the App is
+installed on.
 
-```
-*/30 * * * * PATH=/usr/local/bin:/usr/bin:/bin ade refresh work
-```
-
-`smolvm` and, for `pass:` references, `pass` must be on that `PATH`;
-a `pass` entry needs a gpg-agent that is already unlocked.
+`ade status NAME` shows when the token expires, the last refresh's error, if
+any, and a refresher that is not running; `ade start` on a running workbench
+starts it again. `ade refresh NAME` mints a token straight away too, but its
+purpose is handing the host's new commits to the guest: the refresher never
+does that, so commits do not change under an agent mid-task.
 
 In the guest, `provision/arch.sh` points git at the token for
 `https://github.com` (a credential helper reading
@@ -473,7 +479,11 @@ holding that key as a deploy key works, and `stop` ends the agent. A GitHub
 App token scoped to one repository has been minted at start, verified, used by
 git over HTTPS through the guest's credential helper to clone and push, and
 replaced by `ade refresh` with a second generation the running guest picked
-up; GitHub listed only that repository for the token.
+up; GitHub listed only that repository for the token. The token refresher has run
+for real against a running workbench: started by `ade start`, it read a `pass:`
+key once, and when the recorded expiry was moved to five minutes away it
+minted and activated the next generation within a minute, which git in the
+guest then used against a private repository.
 
 Not yet run for real:
 
